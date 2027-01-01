@@ -22,7 +22,6 @@
 
 #include "discovery.h"
 #include "config_store.h"
-#include "i18n.h"
 #include "version.h"
 #include "capture_health.h"
 #include "tooltip_text.h"
@@ -40,6 +39,8 @@
 #include "tray.h"
 #include "darkmode.h"
 #include "sysvolume.h"
+#include "volume_sync.h"
+#include <cmath>
 #include "audiodevices.h"
 #include "latency_dialog.h"
 
@@ -106,36 +107,24 @@ struct LatencyLevel { int ms; const char* label; };
 // 安全区仍有距离，标「可能爆音」），到 300 更稳。滑块允许 100-300 无极，
 // 给愿意试更低值的用户留口子，但档位表不再主动推荐 110 以下。
 const LatencyLevel kLatencyLevels[] = {
-    { 130,  "130ms（最低）" },
-    { 150,  "150ms（低延迟）" },
-    { 200,  "200ms（平衡）" },
-    { 250,  "250ms（推荐）" },
-    { 300,  "300ms（更稳）" },
+    { 130,  "130 ms (lowest)" },
+    { 150,  "150 ms (low latency)" },
+    { 200,  "200 ms (balanced)" },
+    { 250,  "250 ms (recommended)" },
+    { 300,  "300 ms (most stable)" },
 };
 constexpr int kLatencyLevelCount = sizeof(kLatencyLevels) / sizeof(kLatencyLevels[0]);
-
-// 音量档位（百分比）。音量可以运行时改，不用重连。
-struct VolumeLevel { int pct; const char* label; };
-const VolumeLevel kVolumeLevels[] = {
-    {  0,   "静音" },
-    { 30,  "30%" },
-    { 50,  "50%" },
-    { 70,  "70%" },
-    { 100, "100%" },
-};
-constexpr int kVolumeLevelCount = sizeof(kVolumeLevels) / sizeof(kVolumeLevels[0]);
-constexpr int kVolumeMenuBase = 1200;   // 音量档位菜单 id = base + index
 
 // 音质是 0-100 连续可调的（底层是 sinc 抽头数，4..32）。
 // 这几个是快捷预设 —— 实测曲线上的几个拐点，不是为了凑数：
 //   5% 约 20dB / 20% 约 30dB / 45% 约 38dB / 70% 到顶 39.5dB
 struct QualityLevel { int value; const char* label; };
 const QualityLevel kQualityLevels[] = {
-    {  0, "快速" },
-    { 20, "标准" },
-    { 45, "高" },
-    { 70, "极高" },
-    { 90, "至臻" },
+    {  0, "Fast" },
+    { 20, "Standard" },
+    { 45, "High" },
+    { 70, "Very high" },
+    { 90, "Maximum" },
 };
 constexpr int kQualityLevelCount = sizeof(kQualityLevels) / sizeof(kQualityLevels[0]);
 constexpr int kQualityMenuBase = 1300;   // 音质档位菜单 id = base + index
@@ -239,14 +228,14 @@ constexpr int kCaptureDeviceMenuBase = 1700;
 //   却让人以为菜单没跟上。（2026-11-07 用户就是这样报的，别再改回分钟。）
 struct StandbyLevel { int tenths; const char* label; };
 const StandbyLevel kStandbyLevels[] = {
-    {   50, "5 秒" },
-    {  100, "10 秒" },
-    {  150, "15 秒" },
-    {  200, "20 秒" },
-    {  300, "30 秒" },
-    {  600, "60 秒" },
-    { 1200, "120 秒" },
-    { 3000, "300 秒" },
+    {   50, "5 s" },
+    {  100, "10 s" },
+    {  150, "15 s" },
+    {  200, "20 s" },
+    {  300, "30 s" },
+    {  600, "60 s" },
+    { 1200, "120 s" },
+    { 3000, "300 s" },
 };
 constexpr int kStandbyLevelCount = sizeof(kStandbyLevels) / sizeof(kStandbyLevels[0]);
 
@@ -255,8 +244,8 @@ constexpr int kStandbyLevelCount = sizeof(kStandbyLevels) / sizeof(kStandbyLevel
 std::string tenthsToSecsText(int tenths) {
     const int whole = tenths / 10;
     const int frac  = tenths % 10;
-    if (frac == 0) return std::to_string(whole) + i18n::tr(" 秒");
-    return std::to_string(whole) + "." + std::to_string(frac) + i18n::tr(" 秒");
+    if (frac == 0) return std::to_string(whole) + " s";
+    return std::to_string(whole) + "." + std::to_string(frac) + " s";
 }
 
 // 托盘菜单 ID
@@ -268,8 +257,6 @@ enum : int {
     MENU_AUTOSTART = 103,   // 开机自启开关
     MENU_LATENCY   = 105,   // 延迟档位（子菜单）
     MENU_LATENCY_CUSTOM = 106,   // 自定义延迟（无极滑块）
-    MENU_VOLUME   = 107,   // 音量（子菜单）
-    MENU_VOLUME_CUSTOM = 108,   // 自定义音量（滑块）
     MENU_QUALITY   = 110,   // 音质（子菜单）
     MENU_QUALITY_CUSTOM = 111,   // 自定义音质（滑块）
     MENU_OPEN_LOG  = 109,   // 日志（打开日志文件夹）
@@ -282,9 +269,6 @@ enum : int {
     MENU_CAPTURE_DEVICE = 121,  // 采集哪一个音频端点（子菜单）
     MENU_DEVICE_GROUP = 122,    // 设备（一级子菜单，含 选择/隐藏/采集 三项）
     MENU_ADVANCED = 123,        // 更多设置（一级子菜单，含诊断/待机/静音/自启/日志）
-    MENU_LANGUAGE = 124,        // 语言（子菜单）
-    MENU_LANGUAGE_EN = 125,
-    MENU_LANGUAGE_ZH = 126,
     MENU_ABOUT     = 117,   // 关于（版本 + 项目主页）
     MENU_QUIT      = 104,   // 退出
 };
@@ -474,12 +458,12 @@ bool fetchLatestRelease(std::string& tag, std::string& url,
         // 日志里必须能看出是限流、断网还是接口改了，否则只能靠猜。
         if (!redirected && why) {
             *why = apiStatus == 0
-                       ? "网络不可达或请求被拦截"
+                       ? "network unreachable or request blocked"
                        : ("HTTP " + std::to_string(apiStatus) +
-                          "（API 与发布页重定向均未取到版本）");
+                          " (no version from either the API or the releases redirect)");
         } else if (redirected && apiStatus != 0 && apiStatus != 200 && why) {
-            *why = "API 返回 HTTP " + std::to_string(apiStatus) +
-                   "，已改用发布页重定向";
+            *why = "API returned HTTP " + std::to_string(apiStatus) +
+                   ", falling back to the releases redirect";
         }
     }
     return !tag.empty();
@@ -790,7 +774,7 @@ bool isOneShotToolArg() {
     if (!argv) return false;
     const bool oneShot = isOneShotToolArgIn(argc, argv);
     LocalFree(argv);
-    if (oneShot) logLine("单实例检测: 一次性工具调用，豁免检测");
+    if (oneShot) logLine("single-instance check: one-shot tool call, skipped");
     return oneShot;
 }
 
@@ -801,23 +785,23 @@ bool anotherInstanceIsRunning() {
     g_singleInstanceMutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (!g_singleInstanceMutex) {
         // 句柄都拿不到（极罕见）：不把用户挡在门外，放行。
-        logLine("单实例检测: CreateMutexW 失败（" +
-                std::to_string(GetLastError()) + "），跳过检测");
+        logLine("single-instance check: CreateMutexW failed (" +
+                std::to_string(GetLastError()) + "), skipping the check");
         return false;
     }
     // 注意：ERROR_ALREADY_EXISTS 不是"失败"，只是告诉我们别人已经建过了。
     // 句柄照样要留着（见上），所以这里不做任何清理。
     if (GetLastError() != ERROR_ALREADY_EXISTS) return false;
 
-    logLine("单实例检测: 已有 AirPlay Bridge 在运行，本进程退出");
+    logLine("single-instance check: AirPlay Bridge is already running, exiting");
 
 
     std::wstring title = kAppDisplayNameW;
     std::wstring msg;
-    msg += i18n::trw("已有 AirPlay Bridge 在运行。");
+    msg += std::wstring(L"AirPlay Bridge is already running.");
     msg += static_cast<wchar_t>(10);
     msg += static_cast<wchar_t>(10);
-    msg += i18n::trw("同时运行两个会导致声音反复中断，请先关闭另一个再启动本程序。");
+    msg += std::wstring(L"Running two at once makes the sound drop repeatedly. Close the other one first.");
 
     // MB_SETFOREGROUND：托盘程序是后台进程，不加的话弹窗可能被压在
     // 别的窗口后面，用户只看到进程一闪而过，完全不知道发生了什么。
@@ -1308,7 +1292,7 @@ bool deleteFirewallRuleByNameEx(const std::wstring& name) {
     //   真正的问题是 1。所以判据是 **rc == 0**，而不是 rc >= 0。
     //   保险起见再用枚举复核一次：规则真的不在了才算删掉。
     if (rc != 0) {
-        logLine("删除防火墙规则失败（netsh 退出码 " + std::to_string(rc) + "）");
+        logLine("failed to delete firewall rules (netsh exit code " + std::to_string(rc) + ")");
         return false;
     }
     return !firewallRuleNameExists(name);
@@ -1328,10 +1312,10 @@ int cleanStaleFirewallRules() {
         if (deleteFirewallRuleByNameEx(name)) ++removed;
     }
     if (removed > 0) {
-        logLine("已清理 " + std::to_string(removed) + " 条多余防火墙规则");
+        logLine("Cleaned up " + std::to_string(removed) + " redundant firewall rules");
     } else if (!stale.empty()) {
-        logLine("清理多余防火墙规则失败（可能没有管理员权限），共 " +
-                std::to_string(stale.size()) + " 条");
+        logLine("failed to clean redundant firewall rules (possibly no admin rights), total " +
+                std::to_string(stale.size()) + " rules");
     }
     return removed;
 }
@@ -1429,8 +1413,8 @@ void setHighResTimer(bool on) {
     if (on) timeBeginPeriod(1);
     else    timeEndPeriod(1);
     active = on;
-    logLine(on ? "时钟精度已提到 1ms（播放期间）"
-               : "时钟精度已恢复默认（停止播放）");
+    logLine(on ? "timer resolution raised to 1 ms (while playing)"
+               : "timer resolution restored to default (playback stopped)");
 }
 
 // ★ Win11 的后台定时器打折：显式豁免（一次性，进程级）。
@@ -1460,7 +1444,7 @@ void exemptWin11TimerThrottling() {
     if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling,
                                &pt, sizeof(pt))) {
         // 老 Windows 不认识这个位 —— 本来就没有后台打折，不用管。
-        logLine("Win11 定时器豁免未生效（本系统不需要或暂不支持）");
+        logLine("Win11 timer throttling opt-out not applied (not needed or not supported here)");
     }
 }
 
@@ -1644,10 +1628,10 @@ void checkFirewallRuleAtStartup() {
     bool wantCleanOnYes = false;   // 点「是」= 清理陈旧规则
 
     if (!ruleOk) {
-        logLine("启动检查: 本程序尚未被防火墙放行，可能影响连接");
-        tip += i18n::trw("AirPlay Bridge 还没有被防火墙放行。");
+        logLine("startup check: this program is not allowed through the firewall yet, connections may be affected");
+        tip += std::wstring(L"AirPlay Bridge is not allowed through the firewall yet.");
         tip += kNLw; tip += kNLw;
-        tip += i18n::trw("这会让声音连不上或频繁中断。");
+        tip += std::wstring(L"Sound may fail to connect or keep dropping.");
 
         // 如果本机存在指向**另一份副本**的放行规则，说清楚 ——
         // 否则用户会疑惑「我明明配好了，怎么还提示」。
@@ -1656,11 +1640,11 @@ void checkFirewallRuleAtStartup() {
         if (!others.empty()) {
             // 把「另一份到底在哪」直接摆出来 —— 只说「建议只保留一份」，
             // 用户根本不知道该删哪个文件。
-            logLine("启动检查: 检测到另一份副本占用了放行设置（两份会互相顶）");
+            logLine("startup check: another copy owns the firewall rule (the two will overwrite each other)");
             tip += kNLw; tip += kNLw;
             // 外层已经判过 !others.empty()（见上面），这里不必再判一次 ——
             // 原来这里嵌了一层同条件的 if，内层恒真、else 分支不可达。
-            tip += i18n::trw("本机还有另一份 AirPlay Bridge，占着网络放行设置：");
+            tip += std::wstring(L"Another copy of AirPlay Bridge on this PC holds the firewall rule:");
             tip += kNLw;
             for (size_t i = 0; i < others.size() && i < 2; ++i) {
                 tip += L"    ";
@@ -1668,24 +1652,24 @@ void checkFirewallRuleAtStartup() {
                 tip += kNLw;
             }
             tip += kNLw;
-            tip += i18n::trw("两个文件不能同时用（放行设置只能指向一个），");
+            tip += std::wstring(L"Both can't work at once (the rule can only point at one),");
             tip += kNLw;
-            tip += i18n::trw("而且会互相顶掉，所以每次打开都提示。");
+            tip += std::wstring(L"and they override each other - that's why this keeps appearing.");
             tip += kNLw;
-            tip += i18n::trw("请删掉上面那个不用的，再用你常用的这个打开。");
+            tip += std::wstring(L"Delete the one you don't use, then open the one you do.");
         }
         wantFixOnYes = true;
     }
 
     if (staleCount > 0) {
-        logLine("启动检查: 检测到 " + std::to_string(staleCount) +
-                " 条多余的防火墙规则（同一条放行被重复添加，或指向旧文件）");
+        logLine("startup check: found " + std::to_string(staleCount) +
+                " redundant firewall rules (duplicated, or pointing to old files)");
         // 已经有主提示时隔一行再追加，读起来是两段而不是一串。
         if (!tip.empty()) { tip += kNLw; tip += kNLw; }
-        tip += i18n::trw("检测到 ") + std::to_wstring(staleCount) +
-               i18n::trw(" 条多余的网络放行设置（重复添加，或指向已不存在或已更换位置的文件）。");
+        tip += std::wstring(L"Found ") + std::to_wstring(staleCount) +
+               std::wstring(L" leftover firewall rules (duplicated, or pointing at files that no longer exist or have moved).");
         tip += kNLw; tip += kNLw;
-        tip += i18n::trw("它们不影响使用，但会让系统里的设置变乱。");
+        tip += std::wstring(L"They don't break anything, but they clutter your system settings.");
         wantCleanOnYes = true;
     }
 
@@ -1695,12 +1679,12 @@ void checkFirewallRuleAtStartup() {
     // 用户只看到一次 UAC，再点一下就好。
     if (wantFixOnYes) {
         tip += kNLw;
-        tip += i18n::trw("点「是」立即修复（需要管理员权限）。");
+        tip += std::wstring(L"Click Yes to fix it now (needs admin).");
         tip += kNLw; tip += kNLw;
-        tip += i18n::trw("也可以稍后从托盘菜单点「更多设置 › 连接诊断」。");
+        tip += std::wstring(L"You can also do this later from More settings > Connection check.");
     } else {
         tip += kNLw;
-        tip += i18n::trw("点「是」清理，点「否」跳过。");
+        tip += std::wstring(L"Click Yes to clean up, No to skip.");
     }
 
     // MB_SETFOREGROUND：托盘程序没有前台窗口，不加的话弹窗可能被压在别的
@@ -1708,16 +1692,16 @@ void checkFirewallRuleAtStartup() {
     const int r = promptUser(tip.c_str(), kAppDisplayNameW,
                               MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND);
     if (r != IDYES) {
-        if (staleCount > 0) logLine("用户选择跳过陈旧防火墙规则清理");
+        if (staleCount > 0) logLine("user skipped cleaning stale firewall rules");
         return;
     }
 
     if (wantFixOnYes) {
-        logLine("用户在启动提示里选择了立即修复，请求提权添加防火墙入站规则");
+        logLine("user chose to fix now, requesting elevation to add the firewall inbound rule");
         // 提权那一份会在加完规则后顺带清理陈旧规则（见 runFixFirewall）。
         elevateAndRunFixFirewall();
     } else if (wantCleanOnYes) {
-        logLine("用户在启动提示里选择了清理陈旧防火墙规则，请求提权");
+        logLine("user chose to clean stale firewall rules, requesting elevation");
         elevateAndRunCleanFirewallRules();
     }
 }
@@ -1732,7 +1716,7 @@ void checkFirewallRuleAtStartup() {
 // 用户在等安装完成，不该再冒一个框让他点；失败与否有日志，
 // 而且程序启动时的自检还会再提示一次（有兜底）。
 int runFixFirewall(bool quiet = false) {
-    logLine("--fix-firewall: 开始添加防火墙入站规则");
+    logLine("--fix-firewall: adding the firewall inbound rule");
 
     // ★ 顺序是「先加新的、成功了再删旧的」，不是「先删后加」。
     //
@@ -1760,9 +1744,9 @@ int runFixFirewall(bool quiet = false) {
     const std::string cmd = netshAddRuleArgs(true);
     int rc = 0;
     if (already) {
-        logLine("--fix-firewall: 已有指向当前程序的放行规则，跳过添加");
+        logLine("--fix-firewall: a rule for this program already exists, skipping");
     } else {
-        logLine("--fix-firewall: 执行 " + cmd);
+        logLine("--fix-firewall: running " + cmd);
         rc = runCommandLine(cmd);
         // ★ 这里**绝对不能**再调 deleteFirewallRuleByName()。
         //
@@ -1785,7 +1769,7 @@ int runFixFirewall(bool quiet = false) {
         //   能精确到"只删该删的"。按名字全删做不到这件事 ——
         //   deleteFirewallRuleByName 自己的注释里就写着这一点。
         if (rc != 0) {
-            logLine("--fix-firewall: 添加失败，保留原有规则不动");
+            logLine("--fix-firewall: add failed, existing rules left untouched");
         }
     }
 
@@ -1800,27 +1784,27 @@ int runFixFirewall(bool quiet = false) {
     if (rc == 0) {
         // already / 新加 分开写日志和文案 —— 用户点「修复」结果什么都没变
         // 却被告知「已添加」，下次就不知道该不该相信这个提示了。
-        logLine(already ? "放行规则本来就指向当前程序，无需改动"
-                        : "已添加防火墙入站规则（允许接收端回连）");
+        logLine(already ? "the firewall rule already points to this program, nothing to change"
+                        : "firewall inbound rule added (lets the receiver connect back)");
         title = "AirPlay Bridge";
-        msg  = already ? i18n::tr("放行规则本来就是对的，程序正在重连。")
-                       : i18n::tr("已修复，程序正在重连。");
+        msg  = already ? "The firewall rule was already correct. Reconnecting..."
+                       : "Fixed. Reconnecting...";
         msg += char(10);
         msg += char(10);
-        msg += already ? i18n::tr("本机已有本程序的放行规则，无需重复添加。")
-                       : i18n::tr("已添加防火墙入站规则，允许接收端回连本机做时钟同步。");
+        msg += already ? "The firewall rule for this app already exists — nothing to add."
+                       : "Added an inbound firewall rule so the receiver can call back for clock sync.";
         msg += char(10);
         // 规则对已经建立的连接不一定立刻生效，所以提醒一句，
         // 而不是让用户对着一动不动的界面猜。
-        msg += i18n::tr("若仍连不上，请断开后重新连接一次（或重启程序）。");
+        msg += "If it still won't connect, disconnect and connect again (or restart).";
     } else {
-        logLine("--fix-firewall: 添加防火墙入站规则失败（返回值 " +
-                std::to_string(rc) + "）");
+        logLine("--fix-firewall: failed to add the firewall inbound rule (return value " +
+                std::to_string(rc) + ")");
         title = "AirPlay Bridge";
-        msg  = i18n::tr("修复失败：无法添加防火墙入站规则。");
+        msg  = "Failed: could not add the inbound firewall rule.";
         msg += char(10);
         msg += char(10);
-        msg += i18n::tr("请确认在弹出的用户账户控制窗口中选择了「是」。");
+        msg += "Make sure you clicked Yes in the User Account Control prompt.";
         exitCode = 1;
     }
 
@@ -1838,7 +1822,7 @@ int runFixFirewall(bool quiet = false) {
         promptUser(toWide(msg).c_str(), toWide(title).c_str(),
                    MB_OK | MB_SETFOREGROUND);
     } else {
-        logLine("--fix-firewall: 静默模式，跳过提示框");
+        logLine("--fix-firewall: silent mode, no message box");
     }
     return exitCode;
 }
@@ -1852,23 +1836,23 @@ int runFixFirewall(bool quiet = false) {
 // 的命令行跟日志里给用户看的那条能对上，排查时少一层猜测。
 // 而且这一条路径本来就在"有问题"时才走，多起一个 netsh 进程无所谓。
 int runCleanFirewallRules() {
-    logLine("--clean-firewall-rules: 开始清理陈旧防火墙规则");
+    logLine("--clean-firewall-rules: cleaning stale firewall rules");
 
     const int n = cleanStaleFirewallRules();
 
     std::string msg;
     if (n > 0) {
-        msg  = std::string(i18n::tr("已清理 ")) + std::to_string(n) + i18n::tr(" 条旧的网络放行设置。");
+        msg  = std::string("Cleaned up ") + std::to_string(n) + " old firewall rules.";
         msg += char(10);
         msg += char(10);
-        msg += i18n::tr("它们指向的文件已经不存在了，清理不影响正在使用的放行设置。");
+        msg += "They pointed at files that no longer exist; nothing in use was affected.";
     } else {
         // 走到这里通常有两种情况：读取规则时被挡（GROUP POLICY 禁了
         // INetFwPolicy2），或者删的动作没成功。都如实说。
-        msg  = i18n::tr("没有可清理的旧设置，或清理未能完成。");
+        msg  = "Nothing to clean up, or the cleanup didn't complete.";
         msg += char(10);
         msg += char(10);
-        msg += i18n::tr("请确认在弹出的用户账户控制窗口中选择了「是」。");
+        msg += "Make sure you clicked Yes in the User Account Control prompt.";
     }
 
     promptUser(screenText(msg).c_str(), kAppDisplayNameW,
@@ -1908,9 +1892,9 @@ FirewallFixOutcome elevateAndRunFixFirewall() {
         // 用户在 UAC 弹窗里点了「否」—— 这不是错误，是用户的选择。
         // 必须静默处理并写日志：不弹提示就让人干等才是真问题。
         if (err == ERROR_CANCELLED)
-            logLine("已取消防火墙修复（UAC 弹窗被拒绝）");
+            logLine("firewall fix cancelled (UAC prompt declined)");
         else
-            logLine("拉起防火墙修复失败（错误码 " + std::to_string(err) + "）");
+            logLine("failed to launch the firewall fix (error code " + std::to_string(err) + ")");
         return FirewallFixOutcome::NotStarted;
     }
 
@@ -1923,16 +1907,16 @@ FirewallFixOutcome elevateAndRunFixFirewall() {
         if (waitProcessPumping(sei.hProcess, 20000)) {
             DWORD code = 1;
             if (GetExitCodeProcess(sei.hProcess, &code) && code == 0) {
-                logLine("防火墙入站规则已就绪，等待下一轮重连生效");
+                logLine("firewall inbound rule ready, takes effect on the next reconnect");
                 ok = true;
             } else {
-                logLine("防火墙修复进程返回失败（退出码 " +
-                        std::to_string(static_cast<unsigned long>(code)) + "）");
+                logLine("firewall fix process failed (exit code " +
+                        std::to_string(static_cast<unsigned long>(code)) + ")");
             }
         } else {
             // 还没结束（多半是 UAC 弹窗或结果提示框在等用户）：
             // 结果不确定，不当作成功 —— 调用方不会主动重连。
-            logLine("防火墙修复进程仍在运行（等待 UAC / 提示框），不再等待");
+            logLine("firewall fix process still running (waiting for UAC / message box), not waiting any longer");
         }
         CloseHandle(sei.hProcess);
         return ok ? FirewallFixOutcome::StartedOk : FirewallFixOutcome::StartedFailed;
@@ -1964,10 +1948,10 @@ bool elevateAndRunCleanFirewallRules() {
         const DWORD err = GetLastError();
         // 用户在 UAC 弹窗里点了「否」—— 这是用户的选择，不是错误。
         if (err == ERROR_CANCELLED)
-            logLine("已取消清理陈旧防火墙规则（UAC 弹窗被拒绝）");
+            logLine("stale firewall rule cleanup cancelled (UAC prompt declined)");
         else
-            logLine("拉起陈旧防火墙规则清理失败（错误码 " +
-                    std::to_string(err) + "）");
+            logLine("failed to launch stale firewall rule cleanup (error code " +
+                    std::to_string(err) + ")");
         return false;
     }
 
@@ -1976,12 +1960,12 @@ bool elevateAndRunCleanFirewallRules() {
         if (waitProcessPumping(sei.hProcess, 20000)) {
             DWORD code = 1;
             if (GetExitCodeProcess(sei.hProcess, &code) && code == 0)
-                logLine("陈旧防火墙规则清理进程已结束");
+                logLine("stale firewall rule cleanup process finished");
             else
-                logLine("陈旧防火墙规则清理进程返回失败（退出码 " +
-                        std::to_string(static_cast<unsigned long>(code)) + "）");
+                logLine("stale firewall rule cleanup process failed (exit code " +
+                        std::to_string(static_cast<unsigned long>(code)) + ")");
         } else {
-            logLine("陈旧防火墙规则清理进程仍在运行（等待 UAC / 提示框），不再等待");
+            logLine("stale firewall rule cleanup still running (waiting for UAC / message box), not waiting any longer");
         }
         CloseHandle(sei.hProcess);
     }
@@ -2029,17 +2013,17 @@ void removeAllFirewallRules() {
 }
 
 bool runUninstallCleanup() {
-    logLine("--uninstall-cleanup: 开始清理系统集成（防火墙规则 / 开机自启）");
+    logLine("--uninstall-cleanup: removing system integration (firewall rules / auto-start)");
 
     removeAllFirewallRules();
-    logLine("--uninstall-cleanup: 防火墙放行规则已清空");
+    logLine("--uninstall-cleanup: firewall rules removed");
 
     if (setAutoStart(false))
-        logLine("--uninstall-cleanup: 开机自启项已移除");
+        logLine("--uninstall-cleanup: auto-start entry removed");
     else
-        logLine("--uninstall-cleanup: 移除开机自启项失败（可能本来就没有）");
+        logLine("--uninstall-cleanup: failed to remove the auto-start entry (it may not exist)");
 
-    logLine("--uninstall-cleanup: 完成");
+    logLine("--uninstall-cleanup: done");
     return true;
 }
 
@@ -2140,18 +2124,18 @@ void maybeLogFirewallHint() {
     if (!g_firewallHintShown.compare_exchange_strong(expected, true)) return;
 
     if (hasInboundRuleForThisApp()) {
-        logLine("握手连续超时 " + std::to_string(streak) +
-                " 次，但本机已有本程序的入站放行规则 —— 若仍连不上，"
-                "请检查接收端与本机是否在同一网段。");
+        logLine("handshake timed out " + std::to_string(streak) +
+                " times in a row, although an inbound rule for this program exists. If it still fails, "
+                "check that the receiver and this PC are on the same subnet.");
         return;
     }
 
     std::string msg;
-    msg += "握手超时。常见原因：Windows 防火墙拦了本程序的入站 UDP ——";
+    msg += "handshake timed out. Common cause: Windows Firewall blocks inbound UDP for this program. ";
     msg += char(10);
-    msg += "接收端需要通过 UDP 回连本机做时钟同步，收不到就不会回应 stream SETUP。";
+    msg += "The receiver must reach this PC over UDP for clock sync, otherwise it never answers the stream SETUP.";
     msg += char(10);
-    msg += "放行方法（管理员命令提示符）：";
+    msg += "How to allow it (administrator command prompt):";
     msg += char(10);
     // 命令行用短名字 "netsh"（用户在终端里敲，PATH 是好的，短的好复制）；
     // 程序自己执行时走绝对路径，见 netshExePath()。
@@ -2161,7 +2145,7 @@ void maybeLogFirewallHint() {
     msg += char(10);
     // 上面那条命令是给老用户 / 远程排查用的。真正的用户路径是菜单：
     // 没人会去敲命令 —— 所以必须给出菜单里的入口。
-    msg += "也可在托盘菜单点「更多设置 › 连接诊断」一键添加规则。";
+    msg += "Or add the rule with one click from the tray menu: More settings > Connection diagnostics.";
     logLine(msg);
 }
 
@@ -2195,13 +2179,13 @@ std::atomic<int> g_phase{PHASE_IDLE};
 
 // 枚举 -> 中文。用数组映射，不要用反斜杠转义拼接。
 const char* const kPhaseNames[PHASE_COUNT] = {
-    "空闲",
-    "扫描设备",
-    "打开音频采集",
-    "建立连接",
-    "菜单打开中",
-    "驱动网络",
-    "等采集线程退出",
+    "idle",
+    "scanning devices",
+    "opening audio capture",
+    "connecting",
+    "menu open",
+    "driving the network",
+    "waiting for the capture thread to exit",
 };
 
 inline long long steadyNowMs() {
@@ -2255,8 +2239,8 @@ void watchdogLoop() {
             if (tick2 != 0 && now2 - tick2 > kStallMs) {
                 if (now2 - lastReported >= kReportMs || lastReported == 0) {
                     lastReported = now2;
-                    logLine("弹窗期间音频心跳停了 " + msToSecsText(now2 - tick2) +
-                            " 秒 —— 声音会断，检查菜单心跳定时器是否被提前 KillTimer");
+                    logLine("audio heartbeat stopped while a dialog was open for " + msToSecsText(now2 - tick2) +
+                            " s. Audio will drop, check whether the menu heartbeat timer was killed early");
                 }
             } else {
                 stalled = false;
@@ -2280,17 +2264,17 @@ void watchdogLoop() {
             if (now - lastReported >= kReportMs || lastReported == 0) {
                 lastReported = now;
                 const int p = g_phase.load();
-                const char* name = (p >= 0 && p < PHASE_COUNT) ? kPhaseNames[p] : "未知";
-                logLine("主线程无响应 " + msToSecsText(now - stalledSince) +
-                        " 秒，最后阶段: " + name);
+                const char* name = (p >= 0 && p < PHASE_COUNT) ? kPhaseNames[p] : "unknown";
+                logLine("main thread unresponsive for " + msToSecsText(now - stalledSince) +
+                        " s, last stage: " + name);
             }
         } else if (stalled) {
             // 恢复正常：收尾一条，写明总共卡了多久
             stalled = false;
             const int p = g_phase.load();
-            const char* name = (p >= 0 && p < PHASE_COUNT) ? kPhaseNames[p] : "未知";
-            logLine("主线程恢复（共卡住 " + msToSecsText(now - stalledSince) +
-                    " 秒，最后阶段: " + name + "）");
+            const char* name = (p >= 0 && p < PHASE_COUNT) ? kPhaseNames[p] : "unknown";
+            logLine("main thread recovered (stalled for " + msToSecsText(now - stalledSince) +
+                    " s, last stage: " + name + ")");
         }
     }
 }
@@ -2395,66 +2379,14 @@ bool autoStartDisabledBySystem() {
 //
 // 用系统的 MessageBox 而不是自绘窗口：这里只要一个二选一，
 // 没必要再写一个窗口，也不会显得像来路不明的弹窗。
-// 首次运行时问一次界面语言。只问一次，之后在「更多设置 › 语言」里改。
-//
-// 这个弹窗**不能用 tr()** —— 问的时候语言还没定。
-// 所以正文里中英并列，用户自己挑。系统按钮是「是/否」，
-// 正文里写清哪个对应哪个，不依赖按钮文字。
-// 系统界面语言是不是中文 —— 决定首启语言弹窗的「默认按钮」与「关闭」语义。
-//
-// 只看主语言 ID（PRIMARYLANGID），繁体/简体都算中文：
-// 这里要判断的是「用户看得懂哪种」，不是具体地区。
-bool systemUiIsChinese() {
-    const LANGID lang = GetUserDefaultUILanguage();
-    return PRIMARYLANGID(lang) == LANG_CHINESE;
-}
-
-void askLanguageOnFirstRun(BridgeConfig& cfg, const std::string& cfgPath) {
-    std::string msg;
-    msg += "Choose the interface language.";
-    msg += char(10);
-    msg += "选择界面语言。";
-    msg += char(10); msg += char(10);
-    msg += "Yes / 是  ->  中文";
-    msg += char(10);
-    msg += "No  / 否  ->  English";
-    msg += char(10); msg += char(10);
-    msg += "You can change it later under \"More settings > Language\".";
-    msg += char(10);
-    msg += "之后可以在托盘菜单的「更多设置 › 语言」里随时更改。";
-
-    const int need = MultiByteToWideChar(CP_UTF8, 0, msg.c_str(), -1, nullptr, 0);
-    std::wstring w(need > 1 ? static_cast<size_t>(need) : 0, 0);
-    if (need > 1)
-        MultiByteToWideChar(CP_UTF8, 0, msg.c_str(), -1, w.data(), need);
-
-    // 默认按钮跟随系统语言：中文系统默认「是」，其他默认「否」。
-    // 原来固定默认「是」—— 英文用户回车就直接进了中文界面。
-    const bool sysZh = systemUiIsChinese();
-    const UINT flags = MB_YESNO | MB_SETFOREGROUND |
-                       (sysZh ? MB_DEFBUTTON1 : MB_DEFBUTTON2);
-    const int r = promptUser(w.c_str(), kAppDisplayNameW, flags);
-
-    // 「关闭窗口 / ESC」= 用系统语言，而不是固定英文。
-    // 原来只有 IDYES 才算中文，于是中文用户误关一下就被扔进英文界面，
-    // 而他从来没选过英文。按系统语言兜底才符合「我只是关掉这个框」的意图。
-    const bool zh = (r == IDYES) ? true
-                  : (r == IDNO)  ? false
-                                 : sysZh;
-    cfg.language = zh ? "zh" : "en";
-    logLine("首次运行：界面语言选择为 " + cfg.language +
-            ((r == IDYES || r == IDNO) ? "" : "（关闭窗口，按系统语言）"));
-    if (!cfgPath.empty()) saveConfig(cfgPath, cfg);
-}
-
 void askAutoStartOnFirstRun() {
     const wchar_t kNLw = static_cast<wchar_t>(10);
     std::wstring tip;
-    tip += i18n::trw("要不要让 AirPlay Bridge 开机时自动启动？");
+    tip += std::wstring(L"Run AirPlay Bridge automatically when Windows starts?");
     tip += kNLw; tip += kNLw;
-    tip += i18n::trw("选「是」之后，开机会自动运行并连上上次用过的音箱。");
+    tip += std::wstring(L"If you choose Yes, it starts with Windows and reconnects to the last device.");
     tip += kNLw;
-    tip += i18n::trw("以后随时可以在托盘菜单里改。");
+    tip += std::wstring(L"You can change this any time from the tray menu.");
 
     const int r = promptUser(tip.c_str(), kAppDisplayNameW,
                               MB_YESNO | MB_SETFOREGROUND);
@@ -2462,22 +2394,21 @@ void askAutoStartOnFirstRun() {
         // 用户明确要了，写不进去必须当面说：否则下次开机没自动启动，
         // 他只会以为这个选项根本没用。
         if (setAutoStart(true)) {
-            logLine("首次运行：用户选择开机自启");
+            logLine("first run: user enabled auto-start");
         } else {
-            logLine("首次运行：开启开机自启失败（注册表 Run 项不可写）");
-            const std::wstring msg = i18n::trw(
-                "无法开启开机自启（注册表不允许写入）。以后可以在托盘菜单里重试。");
+            logLine("first run: failed to enable auto-start (registry Run key not writable)");
+            const std::wstring msg = std::wstring(L"Could not enable auto-start (the registry is not writable). You can retry from the tray menu later.");
             promptUser(msg.c_str(), kAppDisplayNameW, MB_OK | MB_ICONWARNING);
         }
     } else {
-        logLine("首次运行：用户暂不开启开机自启");
+        logLine("first run: user did not enable auto-start");
     }
 }
 
 void logAutoStartStatus() {
     const std::string registered = autoStartExePath();
     if (registered.empty()) {
-        logLine("开机自启：未开启");
+        logLine("auto-start: not enabled");
         return;
     }
     const std::string cur = exePath();
@@ -2485,13 +2416,13 @@ void logAutoStartStatus() {
     const bool fileExists = GetFileAttributesA(registered.c_str()) != INVALID_FILE_ATTRIBUTES;
 
     if (!fileExists) {
-        logLine("开机自启：指向的文件已不存在（换位置或改名留下的旧记录）");
+        logLine("auto-start: target file no longer exists (old entry from a move or rename)");
     } else if (!sameExe) {
-        logLine("开机自启：指向的是另一个程序，本程序没有自启");
+        logLine("auto-start: points to another program, this one will not auto-start");
     } else if (autoStartDisabledBySystem()) {
-        logLine("开机自启：已在系统的「启动应用」里被禁用");
+        logLine("auto-start: disabled in Windows Startup apps");
     } else {
-        logLine("开机自启：已开启");
+        logLine("auto-start: enabled");
     }
 }
 
@@ -2518,9 +2449,9 @@ void fixAutoStartIfStale() {
     // 先写再报：原来先打「已更新为当前程序」再调 setAutoStart，
     // 写失败时日志和事实相反（旧条目还在，指向已删除的文件）。
     if (setAutoStart(true)) {
-        logLine("开机自启原本指向一个已不存在的文件，已更新为当前程序");
+        logLine("auto-start pointed to a missing file, updated to this program");
     } else {
-        logLine("开机自启指向已不存在的文件，且更新失败（注册表不可写）");
+        logLine("auto-start points to a missing file and could not be updated (registry not writable)");
     }
 }
 
@@ -2592,7 +2523,6 @@ const char* const kVirtualSinks[] = {
     "Voicemeeter",     // Voicemeeter / Banana / Potato 的输入通道
     "Virtual Cable",
     "VB-Audio",
-    "虚拟音频",         // 部分中文驱动/中文系统显示名
 };
 
 bool looksLikeVirtualSink(const std::string& name) {
@@ -2640,11 +2570,11 @@ const AirPlayDevice* pickDeviceConsole(const std::vector<AirPlayDevice>& devs) {
     if (devs.empty()) return nullptr;
     if (devs.size() == 1) return &devs[0];
 
-    std::printf("\n发现设备:\n");
+    std::printf("\nDevices found:\n");
     for (size_t i = 0; i < devs.size(); ++i)
         std::printf("  [%zu] %s  %s\n", i + 1, deviceLabel(devs[i]).c_str(),
                     devs[i].host.c_str());
-    std::printf("\n选择 [1-%zu, 回车=1]: ", devs.size());
+    std::printf("\nSelect [1-%zu, Enter=1]: ", devs.size());
     std::fflush(stdout);
 
     char line[64] = {};
@@ -2912,9 +2842,9 @@ struct Session {
             // 原来这条日志会对空列表打「采集 0 台输出设备: 」，
             // 读的人容易以为只是没列出来。
             if (names.empty()) {
-                logLine("采集端点列表为空：没有拿到任何输出设备，本次会话不会有声音");
+                logLine("capture endpoint list is empty: no output device found, this session will have no sound");
             } else {
-                logLine("采集 " + std::to_string(names.size()) + " 台输出设备: " + joined);
+                logLine("capturing " + std::to_string(names.size()) + " output devices: " + joined);
             }
         }
 
@@ -2947,7 +2877,7 @@ struct Session {
                     // 托盘 icon 的提示只回答「连的是谁」，混进运行模式的解释
                     // 会让那一行变长又变糊（老板 2026-10-20 要求统一）。
                     // 没装虚拟声卡的后果已经写在 README 与菜单里。
-                    logLine("未找到虚拟声卡：无法隔离系统声音，它仍会送往电脑的输出设备");
+                    logLine("no virtual sound card: system audio cannot be isolated and still goes to the PC output");
                 }
             }
 
@@ -2968,8 +2898,8 @@ struct Session {
                 //   tooltip —— 悬停一下就没了，用户回头贴日志时只剩
                 //   "握手连续超时 N 次" 这种没有上下文的结论。
                 //   日志才是排查的第一手材料，所以原样记一行。
-                if (!e.empty()) logLine("握手失败: " + e);
-                else            logLine("握手失败（引擎未给出原因）");
+                if (!e.empty()) logLine("handshake failed: " + e);
+                else            logLine("handshake failed (the engine gave no reason)");
                 maybeLogFirewallHint();
             }
             // 刚连上：把"最近有声"的时间戳重置成现在。
@@ -2999,14 +2929,14 @@ struct Session {
                     // 括号化：原因来自引擎、是英文（"Connection closed by the device"），
                 // 中文界面下用全角括号把它包起来，读起来是「连接失败（原因）」
                 // 而不是中英混排的「连接失败: Connection closed…」。
-                onStatus(std::string(i18n::tr("连接失败（")) + e + i18n::tr("）"));
+                onStatus(std::string("Connection failed (") + e + ")");
                 } else {
                     onStatus(connectedTipBody(deviceName, host,
-                                              i18n::tr("已连接"),
+                                              "Connected",
                                               22,
                                               g_takeoverActive.load()
-                                                  ? i18n::tr("接管")
-                                                  : i18n::tr("监听复制")));
+                                                  ? "Takeover"
+                                                  : "Mirroring"));
                 }
             }
             // 首次连上时弹一次气泡。
@@ -3030,19 +2960,19 @@ struct Session {
                 wantReconnect.store(true);
                 requestCleanup();
                 if (usingRememberedHost.load() && !directHostInvalidated.exchange(true)) {
-                    logLine("历史地址直连失败，下一轮改为扫描局域网重新定位设备");
+                    logLine("direct connection to the saved address failed, will rescan the LAN next time");
                 }
             }
         };
         ev.closed = [this]() {
             const bool wasConnected = connected.exchange(false);
             if (onConnected) onConnected(false);
-            if (onStatus) onStatus(i18n::tr("连接断开"));
+            if (onStatus) onStatus("Disconnected");
             wantReconnect.store(true);
             requestCleanup();
             if (!wasConnected && usingRememberedHost.load() &&
                 !directHostInvalidated.exchange(true)) {
-                logLine("历史地址直连失败，下一轮改为扫描局域网重新定位设备");
+                logLine("direct connection to the saved address failed, will rescan the LAN next time");
             }
         };
         ev.pinRequired = [](const std::string&) {};
@@ -3075,12 +3005,12 @@ struct Session {
         sender->attachRing(ring.get());
         // 音频链路一句话记清楚 —— 排查「杂音/爆音」时，
         // 第一件要确认的就是「采集多少 Hz、有没有转、引擎收到多少 Hz」。
-        logLine("音频链路: 采集 " + std::to_string(inputRate) + " Hz -> 引擎 " +
+        logLine("audio path: capture " + std::to_string(inputRate) + " Hz -> engine " +
                 std::to_string(engineInputRate) + " Hz" +
-                (needResample ? (std::string(i18n::tr("（本机重采样，品质 ")) +
+                (needResample ? (std::string("(resampled on this PC, quality ") +
                                   qualityLevelName(cfg ? cfg->qualityLevel : 0) +
-                                  i18n::tr("）"))
-                              : std::string(i18n::tr("（直通）"))));
+                                  ")")
+                              : std::string("(passthrough)")));
 
         sender->setInputFormat(engineInputRate);
         sender->setIdentity({"AirPlay Bridge", g_deviceId, "Mac17,6"});
@@ -3105,10 +3035,10 @@ struct Session {
                 // 不写死 6615 / 8820 这类派生值 —— 它们随档位变。
                 const long long frames =
                     static_cast<long long>(latencyMs) * kAirPlayRate / 1000;
-                logLine("协商参数: 延迟 " + std::to_string(latencyMs) + "ms = " +
-                        std::to_string(frames) + " 帧 @" +
-                        std::to_string(kAirPlayRate) + "Hz；对端固件 " +
-                        (deviceFirmware.empty() ? std::string("未知") : deviceFirmware));
+                logLine("negotiated: latency " + std::to_string(latencyMs) + "ms = " +
+                        std::to_string(frames) + " frames @" +
+                        std::to_string(kAirPlayRate) + "Hz; receiver firmware " +
+                        (deviceFirmware.empty() ? std::string("unknown") : deviceFirmware));
             }
         }
 
@@ -3214,6 +3144,9 @@ struct Session {
         //
         // cfg 是指向 main 里那个 BridgeConfig 的指针，任何时刻读都是最新值。
 
+        // Start at the current Windows volume.
+        if (const float v = getSystemVolume(); v >= 0)
+            cfg->volume = static_cast<int>(std::lround(v * 100.0f));
         sender->setVolume(cfg->volume);
 
         // 注意：sender->start() 是异步的 —— 它发完握手请求就返回，
@@ -3260,17 +3193,17 @@ struct Session {
                 capture->startFailures(), capture->runtimeFailures());
             if (dec.act) {
                 if (dec.failure == CaptureFailure::Runtime) {
-                    logLine("采集设备在播放中失效（" +
+                    logLine("capture device failed during playback (" +
                             std::to_string(capture->runtimeFailures()) +
-                            " 次失败），断开并等待重连");
+                            " failures), disconnecting until reconnect");
                     captureDeviceLost = true;
-                    if (onStatus) onStatus(i18n::tr("音频设备已失效"));
+                    if (onStatus) onStatus("Audio device disconnected");
                 } else {
-                    logLine("采集启动失败（" +
+                    logLine("capture failed to start (" +
                             std::to_string(capture->startFailures()) +
-                            " 次失败），断开并等待重连");
+                            " failures), disconnecting until reconnect");
                     captureDeviceLost = true;
-                    if (onStatus) onStatus(i18n::tr("采集启动失败"));
+                    if (onStatus) onStatus("Audio capture failed to start");
                 }
                 running.store(false);
                 wantReconnect.store(true);
@@ -3313,7 +3246,7 @@ struct Session {
     bool consumeCleanup() {
         if (!cleanupState.consumeFull()) return false;
         lastFailureMs.store(steadyNowMs());
-        teardown("掉线或连接失败");
+        teardown("disconnected or connection failed");
         return true;
     }
 
@@ -3365,7 +3298,7 @@ struct Session {
         // 快照查询失败不能当成“角色不存在”；eConsole 必须成功。
         const RenderRoleSnapshot originalRoles = captureDefaultRenderRoleSnapshot();
         if (!originalRoles.complete || (originalRoles.mask & 1) == 0) {
-            logLine("无法获取三角色默认端点快照，本次不执行虚拟声卡接管");
+            logLine("cannot snapshot the three default endpoint roles, skipping virtual cable takeover");
             // 这和「没装虚拟声卡」是两回事：用户按提示去装声卡也修不好。
             takeoverComFailed = true;
             return;
@@ -3391,7 +3324,7 @@ struct Session {
         };
         if (!persistPreCapture(cur)) {
             // 无法落盘恢复意图时保持本机输出，不执行切换；否则强杀窗口仍在。
-            logLine("无法保存默认设备恢复意图，本次不执行虚拟声卡接管");
+            logLine("cannot save the default device recovery intent, skipping virtual cable takeover");
             takeoverComFailed = true;
             return;
         }
@@ -3411,7 +3344,7 @@ struct Session {
                 savedRenderDevice = cur;
                 g_takeoverActive.store(true);
                 g_takeoverRestoreFailed.store(true);
-                logLine("默认设备切换失败且回滚未完成，已保留恢复标记供下次启动重试");
+                logLine("default device switch failed and rollback incomplete, recovery flag kept for next start");
                 // 这里**不置** takeoverUnavailable：那条提示说的是「没装虚拟声卡，
                 // 电脑与设备会同时出声」，而此刻真相相反 —— 设备可能正卡在虚拟
                 // 端点、电脑没有声音。两条互相矛盾的提示同时挂着比没有更糟。
@@ -3424,14 +3357,14 @@ struct Session {
                 savedRenderDevice = cur;
                 g_takeoverActive.store(true);
                 g_takeoverRestoreFailed.store(true);
-                logLine("默认设备切换失败且逐角色复核仍有残留，保留恢复标记");
+                logLine("default device switch failed and some roles are still changed, recovery flag kept");
                 // 同上：残留的是「设备卡在虚拟端点」，不是「没装虚拟声卡」。
                 return;
             }
             // 所有候选都干净失败，撤销切换前的待恢复意图和内存快照。
             savedRenderRoles = {};
             persistPreCapture("");
-            logLine("未找到虚拟声卡：无法隔离系统声音，它仍会送往电脑的输出设备");
+            logLine("no virtual sound card: system audio cannot be isolated and still goes to the PC output");
             // 交给主循环弹一次气泡（Session 里拿不到 tray）。
             takeoverUnavailable = true;
             return;
@@ -3440,8 +3373,8 @@ struct Session {
         g_takeoverActive.store(true);   // 见 g_takeoverActive 的说明
         takeoverComFailed = false;     // 这次真的接管成功了，之前的失败提示作废
         // 日志写实际切到的设备名（候选里第一个命中的），不是写死的字符串。
-        logLine("已接管：默认播放设备切到 " + getDefaultRenderDeviceName() +
-                "（原为 " + cur + "）");
+        logLine("takeover: default playback device switched to " + getDefaultRenderDeviceName() +
+                " (was " + cur + ")");
     }
     // 只负责「把接管撤销掉」，不碰采集/发送线程。
     //
@@ -3484,7 +3417,7 @@ struct Session {
         }
 
         if (!restored) {
-            logLine("回滚接管失败：有角色未恢复，保留完整标记供下次启动重试");
+            logLine("takeover rollback failed for some roles, flag kept for next start");
             g_takeoverRestoreFailed.store(true);
             return false;
         }
@@ -3496,7 +3429,7 @@ struct Session {
         g_takeoverRestoreFailed.store(false);
         if (fast) {
             // 不写盘：保留配置标记，主循环完整 teardown 会再复核并清标记。
-            logLine("模态快速回滚成功，完整收尾待主循环执行");
+            logLine("quick rollback in modal loop succeeded, full cleanup left to the main loop");
             return true;
         }
         if (cfg && !cfgPath.empty()) {
@@ -3506,7 +3439,7 @@ struct Session {
                 if (saveConfig(cfgPath, tmp)) *cfg = tmp;
             }
         }
-        logLine("接管回滚成功，三角色恢复标记已清除");
+        logLine("takeover rollback succeeded, recovery flags cleared");
         return true;
     }
 
@@ -3543,7 +3476,7 @@ struct Session {
     // why：这次会话为什么结束。写进摘要 —— 日志里只有「会话结束」而没有原因，
     // 排查「怎么老是断」时无法区分是掉线、被踢、待机还是用户自己断开。
     // 默认值覆盖「改了参数/换了设备要重连」这一类（调用点最多的那种）。
-    void teardown(const char* why = "重连（参数或设备变更）") {
+    void teardown(const char* why = "reconnect (settings or device changed)") {
         // 会话摘要先打 —— 它读的是本次会话的基线，reset 之后就没了。
         // 只在真的推过流（start() 成功过）时打，避免重连抖动时刷出一堆空会话。
         if (sessionActive) {
@@ -3560,7 +3493,7 @@ struct Session {
             // 丢帧占比：光看「352 帧」判断不了严重程度 —— 2 小时的会话
             // 丢 352 帧（0.002%）和 10 秒的会话丢 352 帧（8%）是两回事。
             // 采集侧固定 44.1k 立体声（见 RULES C7），帧数因此可直接由时长推。
-            std::string dropText = std::to_string(dropped) + " 帧";
+            std::string dropText = std::to_string(dropped) + " frames";
             {
                 const unsigned long long totalFrames =
                     (ms > 0) ? static_cast<unsigned long long>(ms) * 44100ULL / 1000ULL : 0ULL;
@@ -3569,7 +3502,7 @@ struct Session {
                     std::snprintf(pct, sizeof(pct), "%.2f%%",
                                   100.0 * static_cast<double>(dropped) /
                                       static_cast<double>(totalFrames));
-                    dropText += std::string("（占 ") + pct + "）";
+                    dropText += std::string(" (") + pct + ")";
                 }
             }
             // 见底轮数单独给：最低水位只记「多低」，不记「多频繁」；
@@ -3577,12 +3510,12 @@ struct Session {
             // 见底**时长**比「多少轮」直观：轮数是 8ms 节拍的内部单位，
             // 用户看到「见底 375 次」根本判断不出严重程度。
             const std::string summary =
-                "会话结束：时长 " + durationText(ms) +
-                "，丢帧 " + dropText +
-                "，削波 " + std::to_string(clipped) + " 次" +
-                "，最低水位 " + lowText +
-                "，见底 " + std::to_string(sessionEmptyTicks * LoopTick::kStreamingMs) + " ms" +
-                "，原因 " + why;
+                "session ended: duration " + durationText(ms) +
+                ", dropped " + dropText +
+                ", clipped " + std::to_string(clipped) + " times" +
+                ", lowest level " + lowText +
+                ", ran empty " + std::to_string(sessionEmptyTicks * LoopTick::kStreamingMs) + " ms" +
+                ", reason " + why;
             logLine(summary);
             // 命令行模式没有托盘：用户既看不到 tooltip，也不会去翻
             // %LOCALAPPDATA% 下的日志文件 —— 同一条摘要也打到 stdout。
@@ -3637,8 +3570,8 @@ struct Session {
     //   3. teardown() 内部会把 wantReconnect 清掉，正是我们要的。
     void enterStandby() {
         if (standbyActive.load()) return;
-        logLine("静音超时，进入待机（断开接收端，屏幕应熄灭）");
-        teardown("待机");
+        logLine("silence timeout, entering standby (receiver disconnected, its screen should turn off)");
+        teardown("standby");
         standbyActive.store(true);
         standbyWake.store(false);
         running.store(false);
@@ -3651,7 +3584,7 @@ struct Session {
         if (!standbyEar->open(&err)) {
             // 打不开就没有耳朵，只能靠下次主循环的自动重连兜底 ——
             // 那会周期性试探，屏幕会闪。至少让用户知道。
-            logLine("待机采集打开失败: " + err + "（唤醒将退化为周期性重连）");
+            logLine("failed to open standby capture: " + err + " (wake-up falls back to periodic reconnect)");
             standbyEar.reset();
             standbyActive.store(false);   // 退回普通重连路径
             wantReconnect.store(true);
@@ -3712,8 +3645,8 @@ struct Session {
     // resolveDevice 要扫约 2.5 秒，等它扫完开头几秒的声音就丢了。
     void leaveStandby() {
         if (!standbyActive.load()) return;
-        logLine("检测到声音（峰值 " + std::to_string(standbyWakePeak.load()) +
-                "），退出待机并重连");
+        logLine("sound detected (peak " + std::to_string(standbyWakePeak.load()) +
+                "), leaving standby and reconnecting");
         clearStandbyState();
     }
 };
@@ -3761,11 +3694,11 @@ bool resolveDevice(Session& sess, const BridgeConfig& cfg,
             discovered = filterDevices(all, cfg);
             // 扫描耗时写日志：用户点「重新扫描」时界面会顿一下，那条日志能说明
             // 「顿多久、扫到几台」—— 排查「扫描很慢 / 扫不到」时是第一手数据。
-            logLine("扫描完成：耗时 " + std::to_string(steadyNowMs() - scanT0) +
-                    " ms，发现 " + std::to_string(all.size()) + " 台" +
+            logLine("scan finished: took " + std::to_string(steadyNowMs() - scanT0) +
+                    " ms, found " + std::to_string(all.size()) + " devices" +
                     (discovered.size() == all.size()
                          ? ""
-                         : ("（过滤后 " + std::to_string(discovered.size()) + " 台）")));
+                         : (" (after filtering " + std::to_string(discovered.size()) + " devices)")));
         }
         lastScanMs = steadyNowMs();
     }
@@ -3936,7 +3869,6 @@ int main(int argc, char** argv) {
     bool wantAudioDevices = false;      // --audio-devices
     std::string setDefaultArg;          // --set-default <设备名子串>
     std::string hostArg;
-    int volume = -1;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -3955,7 +3887,6 @@ int main(int argc, char** argv) {
             setDefaultArg = argv[++i];
             wantTray = false;
         }
-        else if (a == "--volume" && i + 1 < argc) volume = std::atoi(argv[++i]);
         // 显式 --host <地址>：语义清楚、方便脚本。
         //
         // ★ 以前只有「位置参数」这一种写法（`airplay_bridge 192.168.1.5`），
@@ -4048,9 +3979,9 @@ int main(int argc, char** argv) {
             // 还要点明后果 —— 存不住的**不只是**音量这类偏好，
             // 还包括接管恢复标记（preCaptureDevice），那条丢了会让默认设备
             // 停在虚拟声卡上（下次启动也没法自愈）。
-            logLine("配置保存失败：本次改动不会保留，包括默认设备接管恢复标记 —— "
-                    "请确认该目录可写、磁盘未满：" +
-                    appDataDir() + "（后续同样失败不再重复记录）");
+            logLine("failed to save config: this change will not persist, including the default device recovery flag. "
+                    "Check that the folder is writable and the disk is not full: " +
+                    appDataDir() + " (further identical failures are not logged)");
         });
         // 成功一次就把提示撤掉：磁盘满之后清出空间，保存会自己恢复，
         // 提示必须跟着事实走，不能挂到进程结束。
@@ -4067,9 +3998,9 @@ int main(int argc, char** argv) {
             static bool logged = false;
             if (logged) return;
             logged = true;
-            logLine("配置文件已从备份恢复，但写回主文件失败 —— "
-                    "本次运行正常，下次启动可能再次损坏；"
-                    "请检查配置目录是否可写（或磁盘是否已满）");
+            logLine("config restored from backup, but writing the main file failed. "
+                    "This run works normally, it may be corrupt again on next start; "
+                    "check that the config folder is writable (or whether the disk is full)");
         });
         // 恢复**成功**也要说一声：设置会退回「上一次成功保存」的状态。
         // 不吭声的话，用户只会觉得「程序自己把我的设置改了」——
@@ -4078,9 +4009,9 @@ int main(int argc, char** argv) {
             static bool logged = false;
             if (logged) return;
             logged = true;
-            logLine("配置文件损坏，已从备份恢复并写回（原文件保留为 "
-                    "bridge_config.json.corrupt）；"
-                    "设置可能退回到上一次成功保存的状态");
+            logLine("config file was corrupt, restored from backup and written back (original kept as "
+                    "bridge_config.json.corrupt); "
+                    "settings may revert to the last successful save");
             // 托盘还没建好，先记标志 —— 图标一起就把这条提示挂上去。
             g_configRecoveredOnLoad.store(true);
         });
@@ -4105,7 +4036,6 @@ int main(int argc, char** argv) {
     {
         BridgeConfig earlyCfg;
         loadConfig(defaultConfigPath(), earlyCfg);
-        i18n::setLang(i18n::fromConfigValue(earlyCfg.language));
     }
 
     if (anotherInstanceIsRunning()) {
@@ -4142,7 +4072,7 @@ int main(int argc, char** argv) {
     // 现在清掉：本进程还没开始写，删不到"正在写的"那份。
     // 删得掉 = 确实有残留 → 记一条，说明上次不是正常退出。
     if (DeleteFileW(acpToWide(cfgPath + ".tmp").c_str())) {
-        logLine("清理了上次退出时残留的配置半成品（bridge_config.json.tmp）");
+        logLine("removed a leftover partial config from the last run (bridge_config.json.tmp)");
     }
     BridgeConfig cfg;
     loadConfig(cfgPath, cfg);
@@ -4168,20 +4098,20 @@ int main(int argc, char** argv) {
             roles.multimediaId = cfg.preCaptureMultimediaId;
             roles.communicationsId = cfg.preCaptureCommunicationsId;
             roles.mask = static_cast<unsigned>(cfg.preCaptureDeviceMask);
-            logLine("检测到上次异常退出，按三角色快照逐项恢复默认音频设备");
+            logLine("last run ended abnormally, restoring default audio devices role by role");
             restored = restoreDefaultRenderRoles(roles);
         } else {
-            logLine("检测到上次异常退出，按旧设备名保守恢复虚拟角色");
+            logLine("last run ended abnormally, restoring virtual roles from the old device name");
             restored = restoreLegacyDefaultRenderRoles(cfg.preCaptureDevice);
         }
         if (restored) {
             clearPreCaptureRecovery(cfg);
             g_preCaptureRecoveryPending.store(false);
-            logLine("默认音频设备恢复完成，接管标记已清除");
+            logLine("default audio devices restored, takeover flag cleared");
         } else {
             g_preCaptureRecoveryPending.store(true);
             g_takeoverRestoreFailed.store(true);
-            logLine("默认音频设备恢复未完成，保留完整标记以便下次重试");
+            logLine("default audio device restore incomplete, flag kept for retry");
         }
         saveConfig(cfgPath, cfg);
     }
@@ -4208,37 +4138,14 @@ int main(int argc, char** argv) {
     // 风险提示交给滑块窗口的档位评价（「可能爆音」/「接近下限」/「推荐」），
     // 而不是启动时偷偷改掉他的设置。
     if (cfg.latencyMs < 250) {
-        logLine("延迟 " + std::to_string(cfg.latencyMs) +
-                "ms（低于推荐的 250ms；如遇卡顿可在菜单里调高）");
+        logLine("latency " + std::to_string(cfg.latencyMs) +
+                " ms (below the recommended 250 ms; raise it in the menu if audio stutters)");
     }
 
     // 值不在档位上时不再吸附到最近档位 —— 滑块调出来的 7.5 秒会被吸成 8 秒。
     // 菜单里这种情况由「自定义（滑块）」那一项承接勾选（见菜单构建处）。
-    // --volume 命令行直设音量（0–100，写进配置持久化）。
     // 以前解析完就丢 —— 文档宣称有效、实际静默忽略（2026-10-31 外部审查 P2-2）。
     // 语义与菜单同一套：钳制范围、写 cfg、落盘。
-    if (volume >= 0) {
-        volume = volume > 100 ? 100 : volume;   // 外层已保证 >= 0（R4）
-        cfg.volume = volume;
-        saveConfig(cfgPath, cfg);
-        logLine("命令行 --volume " + std::to_string(volume) + "%，已保存");
-    }
-    if (volume < 0) volume = cfg.volume;
-
-    // 枚举可选采集端点，供托盘菜单使用。
-    // 只做一次 —— 菜单树必须在弹出前建好，展开时才去枚举 COM 会卡。
-    // 插拔设备后要刷新的话，重启程序即可（这类操作极罕见）。
-    // 应用界面语言（默认英文）。首装引导里改过语言后会再应用一次。
-    i18n::setLang(i18n::fromConfigValue(cfg.language));
-    {
-        // 漏翻自检：加了新界面文案却忘了补英文时，这里会报出来。
-        // （查不到译文时 tr() 原样返回中文，界面不会空 ——
-        //   但英文用户会看到一句中文，所以还是要知道。）
-        int tr_ = 0, tot_ = 0;
-        i18n::coverage(&tr_, &tot_);
-        logLine("界面语言: " + std::string(i18n::toConfigValue(i18n::current())) +
-                "（词条 " + std::to_string(tr_) + "/" + std::to_string(tot_) + "）");
-    }
 
     setCaptureDeviceId(cfg.captureDeviceId);
 
@@ -4246,7 +4153,7 @@ int main(int argc, char** argv) {
     // 和 preCaptureDevice 同一个模式：正常退出会清掉这个标记，
     // 启动时看到它还在，说明上次是被强杀的，端点多半还静着。
     if (cfg.localMutedByUs) {
-        logLine("检测到上次异常退出时电脑扬声器仍处于静音，正在恢复");
+        logLine("PC speakers were still muted after an abnormal exit, restoring");
         // ★ 只有恢复成功才清标记（D4 同一条原则，2026-10-18 审查 P2-4）。
         //   失败就留着 —— 下次启动还能再试，否则用户永久静音且无人再管。
         //   恢复按静音时落盘的端点 id 找回（N3）：上次静的端点和这次的
@@ -4256,7 +4163,7 @@ int main(int argc, char** argv) {
             cfg.localMutedEndpointId.clear();
             saveConfig(cfgPath, cfg);
         } else {
-            logLine("恢复电脑扬声器失败：保留标记，下次启动重试");
+            logLine("failed to restore PC speakers: flag kept, retrying next start");
             // 托盘还没建好，先记标志（见托盘创建后的补挂）。
             g_muteRestoreFailedOnLoad.store(true);
         }
@@ -4270,18 +4177,18 @@ int main(int argc, char** argv) {
     g_captureDevicesLoaded.store(false);
 
     // 把加载到的设置写进日志 —— 用户能确认"上次调的值记住了"。
-    logLine("配置目录: " + appDataDir());
-    logLine("已加载设置: 音量 " + std::to_string(cfg.volume) + "%，延迟 " +
+    logLine("config folder: " + appDataDir());
+    logLine("settings loaded: volume " + std::to_string(cfg.volume) + "%, latency " +
             std::to_string(cfg.latencyMs) + " ms" +
-            "，音质 " + qualityLevelName(cfg.qualityLevel) +
-            (cfg.lastDeviceName.empty() ? "" : ("，设备 " + cfg.lastDeviceName)) +
+            ", quality " + qualityLevelName(cfg.qualityLevel) +
+            (cfg.lastDeviceName.empty() ? "" : (", device " + cfg.lastDeviceName)) +
             // 采集端点是否被指定：排查「采的是哪个设备」时，
             // 先确认配置里到底有没有这一项，比去翻 json 快。
-            (getCaptureDeviceId().empty() ? "" : "，采集端点已指定") +
+            (getCaptureDeviceId().empty() ? "" : ", capture endpoint set") +
             // 本机标识（前 8 位）：接收端眼里我们就是这串。两台电脑互相顶掉时，
             // 用户能看到两边标识不同 —— 这是「同一台设备被认成两个」还是
             // 「两个进程抢同一个身份」的第一手区分依据。
-            (g_deviceId.empty() ? "" : ("，本机标识 " + g_deviceId.substr(0, 8))));
+            (g_deviceId.empty() ? "" : (", client ID " + g_deviceId.substr(0, 8))));
 
     // ---- 一次性命令 ----
     if (wantAudioDevices || !setDefaultArg.empty()) {
@@ -4308,16 +4215,16 @@ int main(int argc, char** argv) {
         // 本机标识：接收端按它区分设备。用户报「两台电脑互相顶掉」时，
         // 对比两边这个值就能看出是同一个身份还是两个。
         if (!g_deviceId.empty()) {
-            audioOut("\n本机标识: %s\n", g_deviceId.substr(0, 8).c_str());
+            audioOut("\nClient ID: %s\n", g_deviceId.substr(0, 8).c_str());
         }
         if (!setDefaultArg.empty()) {
             audioOut("\n");
             if (setDefaultRenderDevice(setDefaultArg)) {
                 Sleep(200);
-                audioOut("已切换到: %s\n",
+                audioOut("switched to: %s\n",
                          getDefaultRenderDeviceName().c_str());
             } else {
-                audioOut("切换失败: 没有匹配 '%s' 的设备\n",
+                audioOut("switch failed: no device matches '%s'\n",
                          setDefaultArg.c_str());
                 CoUninitialize();
                 return 1;
@@ -4329,20 +4236,20 @@ int main(int argc, char** argv) {
 
     if (wantInstall) {
         bool ok = setAutoStart(true);
-        std::printf(ok ? "已注册开机自启。\n" : "注册失败。\n");
+        std::printf(ok ? "auto-start registered.\n" : "registration failed.\n");
         CoUninitialize();
         return ok ? 0 : 1;
     }
     if (wantUninstall) {
         bool ok = setAutoStart(false);
-        std::printf(ok ? "已取消开机自启。\n" : "取消失败。\n");
+        std::printf(ok ? "auto-start removed.\n" : "removal failed.\n");
         CoUninitialize();
         return ok ? 0 : 1;
     }
     if (wantList) {
         // 用 audioOut 而不是 printf：它会同时写一份到 audio-devices.log，
         // 从没有控制台的父进程拉起时（双击、计划任务）也能看到结果。
-        audioOut("扫描中...\n");
+        audioOut("scanning...\n");
         // 扫描耗时一起报：用户说「扫描很慢」时，第一个要确认的是
         // 到底慢在扫描（网段/接收端）还是慢在后面的握手。
         const ULONGLONG listT0 = GetTickCount64();
@@ -4350,28 +4257,28 @@ int main(int argc, char** argv) {
         const ULONGLONG listScanMs = GetTickCount64() - listT0;
         auto devs = filterDevices(all, cfg);
         if (devs.empty()) {
-            audioOut("没有发现设备（扫描耗时 %llu ms）。\n",
+            audioOut("no devices found (scan took %llu ms).\n",
                         static_cast<unsigned long long>(listScanMs));
             // 空白结论最容易让人以为程序坏了 —— 给一句能往下走的提示。
             // 排查顺序有讲究：网段不通和「被隐藏」是两种完全不同的原因，
             // 后者在菜单里点两下就能确认，所以放前面。
-            audioOut("  请确认：接收端与电脑在同一网段；"
-                        "若只是被菜单里的「隐藏设备」过滤掉了，"
-                        "在「设备 › 隐藏设备」里能看到并恢复。\n");
+            audioOut("  Make sure the receiver and this PC are on the same subnet; "
+                        "if it was only filtered by \"Hide devices\", "
+                        "restore it under Devices > Hide devices.\n");
             // 另一条常被忽略的分支：网段通、但本机没有可用的输出端点
             // （采不到声音也就谈不上推流）—— 指向能直接回答的那条命令。
-            audioOut("  也可运行 --audio-devices 查看本机音频端点与虚拟声卡状态。\n");
+            audioOut("  You can also run --audio-devices to inspect audio endpoints and virtual cards.\n");
         } else {
             // 先给总数：用户贴这段给别人看时，「一共几台」是第一眼要的信息，
             // 数行数容易漏（尤其被隐藏设备过滤过之后）。
-            audioOut("共 %zu 台设备（扫描耗时 %llu ms）：\n", devs.size(),
+            audioOut("%zu devices (scan took %llu ms):\n", devs.size(),
                         static_cast<unsigned long long>(listScanMs));
             // 过滤提示：这里用的是 filterDevices 的结果，被「隐藏设备」挡掉的
             // 不会出现。不写这一句时，用户会觉得「明明扫到了却不在列表里」。
             // 说「配置里隐藏了 N 台」而不是「过滤掉 N 台」：隐藏列表记的是
             // deviceId，被隐藏的那台此刻未必在网段内，说成「过滤掉」会虚报。
             if (!cfg.ignoredDeviceIds.empty()) {
-                audioOut("  （配置里隐藏了 %zu 台设备，不在上面的列表里）\n",
+                audioOut("  (%zu devices are hidden by config and not listed above)\n",
                             cfg.ignoredDeviceIds.size());
             }
         }
@@ -4404,12 +4311,12 @@ int main(int argc, char** argv) {
         }
         if (!devs.empty()) {
             // 诊断闭环：扫到了但连不上时，下一步该做什么。
-            audioOut("  提示：某个设备连不上时，可用 --host <地址> 直连测试（跳过扫描）。\n");
+            audioOut("  Tip: if a device will not connect, try --host <address> (skips the scan).\n");
         }
         // 本机在接收端眼里的身份（前 8 位）。两台电脑互相顶掉时，
         // 对比两边这一行就能确认是不是同一个身份在抢。
         if (!g_deviceId.empty()) {
-            audioOut("本机标识: %s\n", g_deviceId.substr(0, 8).c_str());
+            audioOut("Client ID: %s\n", g_deviceId.substr(0, 8).c_str());
         }
         CoUninitialize();
         return 0;
@@ -4423,12 +4330,12 @@ int main(int argc, char** argv) {
         std::string host = hostArg;
 
         if (host.empty()) {
-            std::printf("扫描局域网 AirPlay 设备...\n");
+            std::printf("scanning the LAN for AirPlay devices...\n");
             std::fflush(stdout);
             devs = filterDevices(discoverAirPlayDevices(2500), cfg);
             const AirPlayDevice* d = pickDeviceConsole(devs);
             if (!d) {
-                std::printf("没有可用设备。\n");
+                std::printf("no usable device.\n");
                 CoUninitialize();
                 return 1;
             }
@@ -4437,7 +4344,7 @@ int main(int argc, char** argv) {
             if (!d->deviceId.empty()) cfg.lastDeviceId = d->deviceId;
             if (!d->name.empty())     cfg.lastDeviceName = d->name;
             saveConfig(cfgPath, cfg);
-            std::printf("目标: %s (%s)\n", d->name.c_str(), host.c_str());
+            std::printf("target: %s (%s)\n", d->name.c_str(), host.c_str());
         }
 
         Session sess;
@@ -4460,10 +4367,10 @@ int main(int argc, char** argv) {
             static bool once = false;
             if (once) return;
             once = true;
-            std::printf(">> 已连接（启动后 %llu ms，%s）\n",
+            std::printf(">> connected (%llu ms after start, %s)\n",
                         static_cast<unsigned long long>(GetTickCount64() - tBoot),
-                        g_takeoverActive.load() ? i18n::tr("接管")
-                                                : i18n::tr("监听复制"));
+                        g_takeoverActive.load() ? "Takeover"
+                                                : "Mirroring");
             std::fflush(stdout);
         };
         sess.onStatus = [](const std::string& s) {
@@ -4473,7 +4380,7 @@ int main(int argc, char** argv) {
 
         std::string err;
         if (!sess.start(err)) {
-            std::printf("启动失败: %s\n", err.c_str());
+            std::printf("start failed: %s\n", err.c_str());
             CoUninitialize();
             return 1;
         }
@@ -4481,13 +4388,13 @@ int main(int argc, char** argv) {
         // 本机标识：命令行模式也要能看到（排查「两台电脑互相顶掉」时，
         // 用户往往两边各跑一次 --console 对比）。
         if (!g_deviceId.empty()) {
-            std::printf("本机标识: %s\n", g_deviceId.substr(0, 8).c_str());
+            std::printf("Client ID: %s\n", g_deviceId.substr(0, 8).c_str());
         }
         // 配置是从备份恢复来的？命令行没有托盘提示，直接打一行。
         if (g_configRecoveredOnLoad.load()) {
-            std::printf(">> 配置文件曾损坏，已从备份恢复（设置可能退回上次保存的状态）\n");
+            std::printf(">> config file was corrupt and restored from backup (settings may be from the last save)\n");
         }
-        std::printf(">> 串流中，Ctrl+C 停止\n");
+        std::printf(">> streaming, Ctrl+C to stop\n");
         std::fflush(stdout);        // ★ 掉线就退出，不能干挂着。
         //
         //   原来只判 g_stop（Ctrl+C）。接收端关闭连接后 sess.running 变 false，
@@ -4501,7 +4408,7 @@ int main(int argc, char** argv) {
         while (!g_stop.load()) {
             sess.pump();
             if (!sess.running.load()) {
-                std::printf(">> 连接已断开，退出\n");
+                std::printf(">> connection lost, exiting\n");
                 std::fflush(stdout);
                 break;
             }
@@ -4512,7 +4419,7 @@ int main(int argc, char** argv) {
 
         // 命令行模式没有托盘、也没有「更多设置 › 日志」入口 ——
         // 直接把路径打出来，用户不必去猜 %LOCALAPPDATA% 在哪。
-        std::printf("日志: %s\n", (appDataDir() + "bridge.log").c_str());
+        std::printf("log: %s\n", (appDataDir() + "bridge.log").c_str());
         std::fflush(stdout);
 
         CoUninitialize();
@@ -4528,11 +4435,8 @@ int main(int argc, char** argv) {
         // 托盘图标建不起来 = 用户双击之后**屏幕上什么都没有**，程序看起来
         // 像根本没启动。这里必须弹一个框说明，否则用户只能去猜是杀软拦了、
         // 还是程序坏了。日志只有翻文件的人看得到。
-        logLine("托盘图标创建失败，无法显示界面，程序退出");
-        std::wstring tip = i18n::trw(
-            "无法创建托盘图标，程序将退出。\n\n"
-            "常见原因：任务栏/资源管理器没有运行，或系统资源不足。\n"
-            "可以稍后重试，或重启资源管理器后再打开本程序。");
+        logLine("failed to create the tray icon, no UI possible, exiting");
+        std::wstring tip = std::wstring(L"Could not create the tray icon, so the app will exit.\n\nCommon causes: the taskbar/Explorer is not running, or the system is low on resources.\nTry again later, or restart Explorer and reopen the app.");
         promptUser(tip.c_str(), kAppDisplayNameW, MB_OK | MB_ICONERROR);
         CoUninitialize();
         return 1;
@@ -4542,12 +4446,10 @@ int main(int argc, char** argv) {
     // 恢复发生在读配置那一刻（图标还不存在），所以这里补挂；日志里那条
     // 只有翻文件的人看得到，用户看的是托盘。
     if (g_configRecoveredOnLoad.exchange(false)) {
-        tray.setAdvice("config-recovered", i18n::tr(
-            "配置文件曾损坏，已从备份恢复（设置可能退回上次保存的状态）"));
+        tray.setAdvice("config-recovered", "The settings file was damaged and has been restored from backup (some settings may have reverted)");
     }
     if (g_muteRestoreFailedOnLoad.exchange(false)) {
-        tray.setAdvice("mute-restore-failed", i18n::tr(
-            "电脑扬声器仍是静音（自动恢复失败）：请在系统里手动打开"));
+        tray.setAdvice("mute-restore-failed", "PC speakers are still muted (auto-restore failed) - please unmute them in Windows");
     }
 
     Session sess;
@@ -4558,8 +4460,8 @@ int main(int argc, char** argv) {
         // 首次连上弹一次。托盘图标只有 16px，颜色变化不明显，
         // 新用户需要一个明确的"连上了"信号。
         tray.notify(kAppDisplayName,
-                    dev.empty() ? std::string(i18n::tr("已连接"))
-                                : (std::string(i18n::tr("已连接: ")) + dev));
+                    dev.empty() ? std::string("Connected")
+                                : (std::string("Connected: ") + dev));
     };
     sess.onStatus = [&tray, &sess](const std::string& s) {
         std::string tip = "AirPlay Bridge - " + s;
@@ -4572,7 +4474,7 @@ int main(int argc, char** argv) {
         // 这里只改 tooltip，不弹气泡 —— 重连循环里弹气泡是骚扰。
         if (sess.running.load() &&
             g_handshakeFailStreak.load() >= kFirewallHintAfterFails) {
-            tip += i18n::tr("（若持续失败请检查防火墙入站规则）");
+            tip += " (if it keeps failing, check the firewall inbound rule)";
         }
         tray.setTooltip(tip);
         // 日志仍写成一行：logLine 给每条打时间戳，多行文案会在日志里留下
@@ -4596,7 +4498,7 @@ int main(int argc, char** argv) {
             static bool firstConnectLogged = false;
             if (!firstConnectLogged) {
                 firstConnectLogged = true;
-                logLine("首次连接完成：启动后 " +
+                logLine("first connection done: after start " +
                         std::to_string(GetTickCount64() - tBoot) + " ms");
             }
         }
@@ -4613,8 +4515,8 @@ int main(int argc, char** argv) {
         // tooltip 的"基础文案"跟着图标一起走 —— 这两者必须始终一致，
         // 分成两条独立的路就一定会有一条被漏掉。
         // 具体状态（失败原因、断开原因）稍后由 onStatus 覆盖上去。
-        tray.setTooltip(ok ? i18n::tr("AirPlay Bridge - 已连接")
-                           : i18n::tr("AirPlay Bridge - 未连接"));
+        tray.setTooltip(ok ? "AirPlay Bridge - Connected"
+                           : "AirPlay Bridge - Not connected");
 
         // 连接时静音电脑自己的扬声器，断开时恢复。
         //
@@ -4695,15 +4597,14 @@ int main(int argc, char** argv) {
                     // 落盘：万一进程被强杀，下次启动能据此把端点还回去。
                     cfg.localMutedByUs = true;
                     saveConfig(cfgPath, cfg);
-                    logLine("已静音电脑扬声器（断开时自动恢复）");
+                    logLine("PC speakers muted (restored on disconnect)");
                 } else if (!g_wasMutedBefore.load()) {
                     // 开关开着却没静成：电脑会继续出声，和设备的声音叠在一起。
                     // 原来这里**一行日志都没有**，用户只觉得「这开关没用」。
                     logLine(muteTargetId.empty()
-                        ? "未能静音电脑扬声器：拿不到默认端点 id（跳过，避免留下无法恢复的静音）"
-                        : "未能静音电脑扬声器：系统拒绝了静音请求");
-                    tray.setAdvice("mute-failed", i18n::tr(
-                        "电脑扬声器未能静音：本次连接时电脑会继续出声（可手动关闭）"));
+                        ? "could not mute PC speakers: no default endpoint id (skipped to avoid an unrecoverable mute)"
+                        : "could not mute PC speakers: the system rejected the request");
+                    tray.setAdvice("mute-failed", "PC speakers could not be muted - they will keep playing during this connection (mute them manually)");
                 }
             }
         } else if (g_mutedByUs.load()) {
@@ -4722,13 +4623,12 @@ int main(int argc, char** argv) {
                 //   「恢复失败：保留标记」和「已恢复电脑扬声器的声音」，
                 //   自相矛盾。排查「断开后电脑还是没声音」时，这两行会把人
                 //   引向完全相反的方向。（2026-12-08 复查发现）
-                logLine("已恢复电脑扬声器的声音");
+                logLine("PC speaker sound restored");
                 tray.clearAdvice("mute-restore-failed");
             } else if (cfg.localMutedByUs) {
-                logLine("断开时恢复电脑扬声器失败：保留标记，下次启动重试");
+                logLine("failed to restore PC speakers on disconnect: flag kept, retrying next start");
                 // 用户视角：电脑突然没声音，而他不知道是程序干的。
-                tray.setAdvice("mute-restore-failed", i18n::tr(
-                    "电脑扬声器仍是静音（自动恢复失败）：请在系统里手动打开"));
+                tray.setAdvice("mute-restore-failed", "PC speakers are still muted (auto-restore failed) - please unmute them in Windows");
             }
         }
     };
@@ -4785,8 +4685,8 @@ int main(int argc, char** argv) {
             if (probeAirPlayDevice(sess.host, probed, quickProbe ? 150 : 400)) {
                 if (!sess.deviceId.empty() &&
                     (probed.deviceId.empty() || probed.deviceId != sess.deviceId)) {
-                    logLine("注意: " + sess.host + " 上应答的设备与上次记录的不是同一台（" +
-                            probed.deviceId + " != " + sess.deviceId + "），改走扫描");
+                    logLine("note: " + sess.host + " answered with a different device than last recorded (" +
+                            probed.deviceId + " != " + sess.deviceId + "), rescanning");
                     sess.directHostInvalidated.store(true);
                     return false;
                 }
@@ -4821,21 +4721,20 @@ int main(int argc, char** argv) {
         //   「连接时静音电脑扬声器」抢同一个开关。
         if (!g_mutedByUs.load() && isSystemMuted()) {
             if (setSystemMuted(false)) {
-                logLine("采集端点处于静音（环回采不到声音），已自动解除");
+                logLine("capture endpoint was muted (loopback hears nothing), unmuted");
                 // 上一次连接解除失败留下的常驻提示到这里就过期了。
                 tray.clearAdvice("mute-unmute-failed");
                 if (!muteHealNotified) {
                     muteHealNotified = true;
                     // 不弹气泡：只进 tooltip 的常驻提示。
                     tray.setAdvice("mute-healed",
-                                   i18n::tr("电脑输出曾静音，已自动解除"));
+                                   "PC output was muted and has been unmuted");
                 }
             } else {
-                logLine("采集端点处于静音，且解除失败 —— 本次连接大概率没有声音");
+                logLine("capture endpoint is muted and unmuting failed, this connection will probably be silent");
                 // 用户视角：连上了、显示已连接，但一点声音都没有。
                 // 只写日志等于没说 —— 他不知道是"电脑静音"这么简单的原因。
-                tray.setAdvice("mute-unmute-failed", i18n::tr(
-                    "采集端点仍是静音：本次连接很可能没有声音（请在系统音量里打开）"));
+                tray.setAdvice("mute-unmute-failed", "The capture endpoint is still muted - this connection will likely be silent (unmute it in the Windows volume mixer)");
             }
         } else {
             // 静音已经不在了（用户手动打开，或本来就没静音）：上一次的提示过期。
@@ -4862,9 +4761,9 @@ int main(int argc, char** argv) {
             sess.directHostInvalidated.store(false);
             std::string err;
             if (!sess.start(err)) {
-                tray.setTooltip(i18n::tr("AirPlay Bridge - 启动失败"));
+                tray.setTooltip("AirPlay Bridge - Startup failed");
                 tray.notify(kAppDisplayName,
-                                std::string(i18n::tr("启动失败: ")) + err);
+                                std::string("Failed to start: ") + err);
             } else {
                 cfg.lastHost = sess.host;
                 if (!sess.deviceId.empty()) cfg.lastDeviceId = sess.deviceId;
@@ -4875,13 +4774,11 @@ int main(int argc, char** argv) {
             // 扫描没找到设备不代表旧 IP 已永久消失；下一轮仍允许带身份
             // probe 的直连，避免 mDNS 暂时失败时形成永久锁定。
             sess.directHostInvalidated.store(false);
-            tray.setTooltip(i18n::tr("AirPlay Bridge - 未找到设备"));
+            tray.setTooltip("AirPlay Bridge - No devices found");
             // 首次运行那一次把说明放进 tooltip 常驻提示（不弹气泡）：
             // 否则用户只看到一个灰图标，无从判断是坏了还是没配好。
             if (g_notifyIfNoDevice.exchange(false)) {
-                tray.setAdvice("no-device", i18n::tr(
-                    "没找到 AirPlay 设备。请确认音箱已通电，"
-                    "并且和这台电脑在同一个网络下。"));
+                tray.setAdvice("no-device", "No AirPlay device found. Make sure the speaker is powered on and on the same network as this PC.");
             }
         }
     };
@@ -4903,10 +4800,6 @@ int main(int argc, char** argv) {
     // 用户不会看到一个"没有来处"的对话框。
     if (wantTray && !wantLast && !cfg.askedAutoStart) {
         g_notifyIfNoDevice.store(true);   // 这次没扫到设备就提示一下
-        // 先问界面语言 —— 必须排在「问自启」之前，
-        // 这样后面那个弹窗出来时已经是用户选的语言了。
-        askLanguageOnFirstRun(cfg, cfgPath);
-        i18n::setLang(i18n::fromConfigValue(cfg.language));
         cfg.askedAutoStart = true;
         saveConfig(cfgPath, cfg);         // 先落盘，之后再崩也不会重复问
         askAutoStartOnFirstRun();
@@ -4926,11 +4819,11 @@ int main(int argc, char** argv) {
         auto seg = [](ULONGLONG a, ULONGLONG b) -> std::string {
             return (a && b && b >= a) ? std::to_string(b - a) : std::string("-");
         };
-        logLine("启动耗时: 总计 " + std::to_string(tEnd - tBoot) + " ms"
-                "（自启 " + seg(tBoot, tAfterAutostart) +
-                " / 防火墙 " + seg(tAfterAutostart, tAfterFirewall) +
-                " / 配置 " + seg(tAfterFirewall, tAfterConfig) +
-                " / 托盘+首连 " + seg(tAfterConfig, tEnd) + "）");
+        logLine("startup time: total " + std::to_string(tEnd - tBoot) + " ms"
+                " (auto-start " + seg(tBoot, tAfterAutostart) +
+                " / firewall " + seg(tAfterAutostart, tAfterFirewall) +
+                " / config " + seg(tAfterFirewall, tAfterConfig) +
+                " / tray+first connect " + seg(tAfterConfig, tEnd) + ")");
     }
 
     // 主循环：同时 pump 托盘消息和网络
@@ -4956,6 +4849,29 @@ int main(int argc, char** argv) {
     bool captureLostAdviceShown = false;
     // 后台扫描（避免阻塞托盘消息循环）
 
+    // Windows volume / mute keys drive the receiver volume.
+    VolumeSync volumeSync;
+    long long volumePollMs = 0, volumeSessionMs = -1;
+    auto syncVolume = [&]() {
+        const long long now = steadyNowMs();
+        if (!sess.running.load() || !sess.sender || now - volumePollMs < 100) return;
+        volumePollMs = now;
+        if (volumeSessionMs != sess.sessionStartMs) {
+            volumeSessionMs = sess.sessionStartMs;
+            volumeSync = VolumeSync{};
+        }
+        const float v = getSystemVolume();
+        if (v < 0) return;
+        const bool held = g_mutedByUs.load() &&
+                          defaultRenderEndpointId() == cfg.localMutedEndpointId;
+        const auto r = volumeSync.update(v, isSystemMuted(), held);
+        if (r.remute) setSystemMutedOn(true, cfg.localMutedEndpointId);
+        if (r.percent != cfg.volume) {
+            cfg.volume = r.percent;
+            sess.sender->setVolume(r.percent);
+        }
+    };
+
     while (!g_stop.load()) {
         // 每轮开头：先记心跳，再把阶段重置成"空闲"。
         // 顺序不能反 —— 先记时间戳，看门狗才不会把"上一轮的阶段"算成这一轮。
@@ -4968,8 +4884,7 @@ int main(int argc, char** argv) {
         if (sess.takeoverUnavailable && !takeoverAdviceShown) {
             takeoverAdviceShown = true;
             // 不弹气泡：只进 tooltip 的常驻提示。
-            tray.setAdvice("virtual-cable", i18n::tr(
-                "未检测到虚拟声卡：电脑与设备会同时出声（可装 VB-Cable）"));
+            tray.setAdvice("virtual-cable", "No virtual audio cable: PC and device will both play (install VB-Cable)");
         }
 
         // 默认播放设备没恢复：电脑现在很可能没有声音，而用户不知道原因。
@@ -4977,8 +4892,7 @@ int main(int argc, char** argv) {
         if (g_takeoverRestoreFailed.load() != takeoverRestoreAdviceShown) {
             takeoverRestoreAdviceShown = g_takeoverRestoreFailed.load();
             if (takeoverRestoreAdviceShown) {
-                tray.setAdvice("takeover-restore-failed", i18n::tr(
-                    "默认播放设备未能恢复：电脑可能没有声音，请在系统设置里改回原来的输出设备"));
+                tray.setAdvice("takeover-restore-failed", "The default playback device could not be restored - this PC may have no sound (set your output device back in Windows settings)");
             } else {
                 tray.clearAdvice("takeover-restore-failed");
             }
@@ -4989,8 +4903,7 @@ int main(int argc, char** argv) {
         if (sess.takeoverComFailed != takeoverComAdviceShown) {
             takeoverComAdviceShown = sess.takeoverComFailed;
             if (takeoverComAdviceShown) {
-                tray.setAdvice("takeover-failed", i18n::tr(
-                    "无法隔离系统声音（音频设备信息读取失败）：电脑与设备会同时出声，可稍后重连或重启程序再试"));
+                tray.setAdvice("takeover-failed", "Could not isolate system audio (failed to read audio device info) - the PC and the device will both play; reconnect later or restart the app");
             } else {
                 tray.clearAdvice("takeover-failed");
             }
@@ -5001,8 +4914,7 @@ int main(int argc, char** argv) {
         if (g_configSaveFailed.load() != configSaveAdviceShown) {
             configSaveAdviceShown = g_configSaveFailed.load();
             if (configSaveAdviceShown) {
-                tray.setAdvice("config-save-failed", i18n::tr(
-                    "设置无法保存：本次改动重启后会丢失（请检查磁盘空间与目录权限）"));
+                tray.setAdvice("config-save-failed", "Settings could not be saved and will be lost after a restart (check free disk space and folder permissions)");
             } else {
                 tray.clearAdvice("config-save-failed");
             }
@@ -5013,8 +4925,7 @@ int main(int argc, char** argv) {
         if (sess.captureDeviceLost != captureLostAdviceShown) {
             captureLostAdviceShown = sess.captureDeviceLost;
             if (captureLostAdviceShown) {
-                tray.setAdvice("capture-failed", i18n::tr(
-                    "采集设备不可用：请检查设备连接，或在「设备 › 采集设备」里换一个"));
+                tray.setAdvice("capture-failed", "Capture device unavailable - check the connection or pick another one under Devices > Capture device");
             } else {
                 tray.clearAdvice("capture-failed");
             }
@@ -5035,9 +4946,9 @@ int main(int argc, char** argv) {
                 if (sess.connected.load()) {
                     // 状态行带上运行模式，与托盘提示同一套说法：
                     // 「电脑会不会同时出声」是连接后最常被问的一句。
-                    line1 = std::string(i18n::tr("已连接")) + "  ·  " +
-                            (g_takeoverActive.load() ? i18n::tr("接管")
-                                                     : i18n::tr("监听复制"));
+                    line1 = std::string("Connected") + "  ·  " +
+                            (g_takeoverActive.load() ? "Takeover"
+                                                     : "Mirroring");
                     // 设备名单独一行；过长则截断，避免把菜单撑宽。
                     // ★ 必须走 truncateUtf8 —— 直接 substr 按字节切会把
                     //   中文设备名的最后一个字砍成半个，显示成「客厅 HomePod�...」。
@@ -5050,9 +4961,9 @@ int main(int argc, char** argv) {
                     // 托盘提示里做了这个去重，菜单没有（两行同一个 IP）。
                     line3 = (sess.deviceName.empty()) ? std::string() : sess.host;
                 } else if (sess.running.load()) {
-                    line1 = i18n::tr("连接中…");
+                    line1 = "Connecting...";
                 } else {
-                    line1 = i18n::tr("未连接");
+                    line1 = "Not connected";
                 }
                 // 状态行左侧用彩色圆点（绿=已连接，灰=未连接）。
                 // 原生菜单不能给文字上色，圆点位图是唯一能做彩色的方式。
@@ -5075,7 +4986,7 @@ int main(int argc, char** argv) {
                 if (!line3.empty()) menu.push_back({line3, MENU_STATUS, false, false, false});
             }
             menu.push_back({"", 0, true, true, false});   // 分隔线
-            menu.push_back({i18n::tr(sess.running.load() ? "断开" : "连接"), MENU_TOGGLE});
+            menu.push_back({sess.running.load() ? "Disconnect" : "Connect", MENU_TOGGLE});
 
             // 防火墙修复入口：**只在需要时才出现**。
             //
@@ -5097,7 +5008,7 @@ int main(int argc, char** argv) {
             // 不存在频繁切换。所以多两级展开可以接受，换来的是一级菜单更短。
             TrayMenuItem devGroup;
             devGroup.id = MENU_DEVICE_GROUP;
-            devGroup.label = i18n::tr("设备");
+            devGroup.label = "Devices";
             // 设备列表**直接**挂在「设备 ›」下 ——
             // 不再套一层「选择设备」：在叫「设备」的组里点「选择设备」是重复的，
             // 而且换设备要多展开一层。
@@ -5108,11 +5019,11 @@ int main(int argc, char** argv) {
                 const long long age = (lastScanMs > 0) ? (steadyNowMs() - lastScanMs) : -1;
                 if (age > kDeviceMenuStaleMs) {
                     devGroup.children.push_back(
-                        {i18n::tr("列表可能已过期，点「重新扫描」刷新"), 0, false, false, false});
+                        {"This list may be stale - use \"Scan again\" to refresh", 0, false, false, false});
                 }
                 if (discovered.empty()) {
                     // 缓存是空的（还没扫过，或者上次啥也没找到）
-                    devGroup.children.push_back({i18n::tr("尚未扫描到设备"), 0, false, false, false});
+                    devGroup.children.push_back({"No devices found yet", 0, false, false, false});
                 } else {
                     for (size_t i = 0; i < discovered.size(); ++i) {
                         TrayMenuItem d;
@@ -5126,7 +5037,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 devGroup.children.push_back({"", 0, true, true, false});
-                devGroup.children.push_back({i18n::tr("重新扫描"), MENU_RESCAN_SUB, true, false, false});
+                devGroup.children.push_back({"Scan again", MENU_RESCAN_SUB, true, false, false});
                 // 设备列表和下面两项设置之间也隔一条线
                 devGroup.children.push_back({"", 0, true, true, false});
             }
@@ -5139,7 +5050,7 @@ int main(int argc, char** argv) {
             {
                 TrayMenuItem hideItem;
                 hideItem.id = MENU_HIDE_DEVICE;
-                hideItem.label = i18n::tr("隐藏设备");
+                hideItem.label = "Hide devices";
                 std::vector<AirPlayDevice> all;
                 {
                     std::lock_guard<std::mutex> lk(g_lastScanAllMutex);
@@ -5150,7 +5061,7 @@ int main(int argc, char** argv) {
                     //   同一个词组在上面「设备」子菜单里走的是 i18n::tr()，
                     //   这里漏了 —— 英文界面会显示中文（2026-10-24 复查指出）。
                     hideItem.children.push_back(
-                        {i18n::tr("尚未扫描到设备"), 0, false, false, false});
+                        {"No devices found yet", 0, false, false, false});
                 } else {
                     for (size_t i = 0; i < all.size(); ++i) {
                         TrayMenuItem d;
@@ -5183,10 +5094,10 @@ int main(int argc, char** argv) {
             {
                 TrayMenuItem capItem;
                 capItem.id = MENU_CAPTURE_DEVICE;
-                capItem.label = i18n::tr("采集设备");
+                capItem.label = "Capture from";
                 // 第一次展开菜单时才枚举端点（启动路径不背这个 COM 调用）。
                 buildCaptureDeviceListIfNeeded();
-                capItem.children.push_back({i18n::tr("跟随系统默认"),
+                capItem.children.push_back({"Follow system default",
                                            MENU_CAPTURE_DEVICE + 1000,
                                            true, false,
                                            cfg.captureDeviceId.empty()});
@@ -5194,12 +5105,12 @@ int main(int argc, char** argv) {
                     capItem.children.push_back({"", 0, true, true, false});
                 else
                     // 空子菜单看起来像「坏了」：明确说一句没有设备。
-                    capItem.children.push_back({i18n::tr("(未检测到采集设备)"),
+                    capItem.children.push_back({"(no capture devices found)",
                                                 0, false, false, false});
                 for (size_t i = 0; i < g_captureDevices.size(); ++i) {
                     TrayMenuItem d;
                     d.label = g_captureDevices[i].second.empty()
-                                  ? std::string(i18n::tr("(未命名设备)"))
+                                  ? std::string("(unnamed device)")
                                   : g_captureDevices[i].second;
                     d.id = static_cast<int>(kCaptureDeviceMenuBase + i);
                     d.checked = (cfg.captureDeviceId ==
@@ -5220,9 +5131,9 @@ int main(int argc, char** argv) {
             {
                 TrayMenuItem it;
                 it.id = MENU_LATENCY;   // 父项本身不可点，但保留 id 便于识别
-                it.label = std::string(i18n::tr("延迟")) + "  " + std::to_string(cfg.latencyMs) + " ms";
+                it.label = std::string("Latency") + "  " + std::to_string(cfg.latencyMs) + " ms";
                 for (int i = 0; i < kLatencyLevelCount; ++i) {
-                    it.children.push_back({i18n::tr(kLatencyLevels[i].label),
+                    it.children.push_back({kLatencyLevels[i].label,
                                            kLatencyMenuBase + i,
                                            true, false,
                                            cfg.latencyMs == kLatencyLevels[i].ms});
@@ -5233,39 +5144,18 @@ int main(int argc, char** argv) {
                 bool latencyCustom = true;
                 for (int i = 0; i < kLatencyLevelCount; ++i)
                     if (cfg.latencyMs == kLatencyLevels[i].ms) latencyCustom = false;
-                it.children.push_back({i18n::tr("自定义（滑块）…"), MENU_LATENCY_CUSTOM,
+                it.children.push_back({"Custom (slider)...", MENU_LATENCY_CUSTOM,
                                        true, false, latencyCustom});
                 menu.push_back(std::move(it));
             }
 
-            // 音量
-            {
-                TrayMenuItem it;
-                it.id = MENU_VOLUME;
-                it.label = std::string(i18n::tr("音量")) + "  " + std::to_string(cfg.volume) + "%";
-                for (int i = 0; i < kVolumeLevelCount; ++i) {
-                    it.children.push_back({i18n::tr(kVolumeLevels[i].label),
-                                           kVolumeMenuBase + i,
-                                           true, false,
-                                           cfg.volume == kVolumeLevels[i].pct});
-                }
-                it.children.push_back({"", 0, true, true, false});
-                // 当前值不等于任何预设档位时，勾打在「自定义」上 ——
-                // 光比档位会让滑块调出来的值一个勾都没有。
-                bool volumeCustom = true;
-                for (int i = 0; i < kVolumeLevelCount; ++i)
-                    if (cfg.volume == kVolumeLevels[i].pct) volumeCustom = false;
-                it.children.push_back({i18n::tr("自定义（滑块）…"), MENU_VOLUME_CUSTOM,
-                                       true, false, volumeCustom});
-                menu.push_back(std::move(it));
-            }
 
             // 音质
             {
                 TrayMenuItem it;
                 it.id = MENU_QUALITY;
                 const std::string curQuality = qualityLevelName(cfg.qualityLevel);
-                it.label = std::string(i18n::tr("音质")) + "  " + curQuality;
+                it.label = std::string("Quality") + "  " + curQuality;
                 // ★ 勾选按**档位名**匹配，不是按数值相等。
                 //
                 //   音质是 0–100 连续量，而档位只是几个拐点（0/20/45/70/90）；
@@ -5278,9 +5168,9 @@ int main(int argc, char** argv) {
                 bool qualityCustom = true;
                 for (int i = 0; i < kQualityLevelCount; ++i) {
                     const bool sameTier =
-                        (curQuality == i18n::tr(kQualityLevels[i].label));
+                        (curQuality == kQualityLevels[i].label);
                     if (sameTier) qualityCustom = false;
-                    it.children.push_back({i18n::tr(kQualityLevels[i].label),
+                    it.children.push_back({kQualityLevels[i].label,
                                            kQualityMenuBase + i,
                                            true, false,
                                            cfg.qualityLevel == kQualityLevels[i].value ||
@@ -5288,7 +5178,7 @@ int main(int argc, char** argv) {
                 }
                 it.children.push_back({"", 0, true, true, false});
                 // 没有任何档位区间覆盖当前值时才勾「自定义」。
-                it.children.push_back({i18n::tr("自定义（滑块）…"), MENU_QUALITY_CUSTOM,
+                it.children.push_back({"Custom (slider)...", MENU_QUALITY_CUSTOM,
                                        true, false, qualityCustom});
                 menu.push_back(std::move(it));
             }
@@ -5301,10 +5191,10 @@ int main(int argc, char** argv) {
                 // 叫「更多设置」而不是「高级设置」：里面五项都是常规设置，
                 // 没有一项是"改了会出问题"的那种。用「高级」会让用户连不上时
                 // 犹豫「高级的我不该碰」—— 恰好挡住最需要它的场景。
-                adv.label = i18n::tr("更多设置");
+                adv.label = "More settings";
 
                 // 连接诊断：检查并修复网络放行（原来叫「修复连接问题」，动词开头太长）
-                adv.children.push_back({i18n::tr("连接诊断"), MENU_FIX_FIREWALL});
+                adv.children.push_back({"Connection check", MENU_FIX_FIREWALL});
 
                 // 无声音时待机：原来叫「静音自动待机」——
                 // 「静音」和「待机」两个概念粘在一起，容易被读成「静音就待机」。
@@ -5312,59 +5202,46 @@ int main(int argc, char** argv) {
                 it.id = MENU_STANDBY;   // 父项本身不可点，但保留 id 便于识别
                 const bool sbOn = standbyActiveConfig(cfg);
                 it.label = sbOn
-                               ? (std::string(i18n::tr("无声音时待机")) + "  " +
+                               ? (std::string("Standby when silent") + "  " +
                                   tenthsToSecsText(cfg.standbyTenths))
-                               : (std::string(i18n::tr("无声音时待机")) + "  " +
-                                  i18n::tr("关闭"));
+                               : (std::string("Standby when silent") + "  " +
+                                  "Off");
                 bool standbyCustom = true;
                 for (int i = 0; i < kStandbyLevelCount; ++i) {
                     const bool on = sbOn &&
                                     cfg.standbyTenths == kStandbyLevels[i].tenths;
                     if (on) standbyCustom = false;
-                    it.children.push_back({i18n::tr(kStandbyLevels[i].label),
+                    it.children.push_back({kStandbyLevels[i].label,
                                            kStandbyMenuBase + i,
                                            true, false, on});
                 }
                 it.children.push_back({"", 0, true, true, false});
                 // 值不等于任何档位时勾打在「自定义（滑块）」上 —— 光比档位
                 // 会让滑块调出来的 7.5 秒一个勾都没有。
-                it.children.push_back({i18n::tr("自定义（滑块）…"), MENU_STANDBY_CUSTOM,
+                it.children.push_back({"Custom (slider)...", MENU_STANDBY_CUSTOM,
                                        true, false, standbyCustom});
                 it.children.push_back({"", 0, true, true, false});
                 // 时长为 0 也走这一项 —— 0 在语义上就是关闭。
-                it.children.push_back({i18n::tr("关闭（不自动待机）"), MENU_STANDBY + 1000,
+                it.children.push_back({"Off (never standby)", MENU_STANDBY + 1000,
                                        true, false, !sbOn});
                 adv.children.push_back(std::move(it));
 
                 // 静音本机输出：原来叫「连接时静音电脑扬声器」——
                 // 一句话塞进菜单，Apple 不会这么写。
-                adv.children.push_back({i18n::tr("静音本机输出"), MENU_MUTE_LOCAL,
+                adv.children.push_back({"Mute this PC", MENU_MUTE_LOCAL,
                                         true, false, cfg.muteLocalOnConnect});
 
                 // 开机自启：这里**不用** macOS 的「登录时打开」——
                 // 参考系统设置的措辞是为了更好懂，而中文 Windows 用户对
                 // 「开机自启」远比直译过来的说法熟。参考不等于照搬。
-                adv.children.push_back({i18n::tr("开机自启"), MENU_AUTOSTART,
+                adv.children.push_back({"Run at startup", MENU_AUTOSTART,
                                         true, false, isAutoStartEnabled()});
 
                 // 语言排在「日志」之上：它比翻日志更常被点。
                 // 语言：用各语言自己的写法作项名 —— 中文用户找「中文」、
                 // 英文用户找「English」，都不需要先看懂另一种语言。
-                {
-                    TrayMenuItem lang;
-                    lang.id = MENU_LANGUAGE;
-                    lang.label = i18n::tr("语言");
-                    const i18n::Lang cur = i18n::current();
-                    lang.children.push_back({i18n::nativeName(i18n::Lang::Zh),
-                                             MENU_LANGUAGE_ZH, true, false,
-                                             cur == i18n::Lang::Zh});
-                    lang.children.push_back({i18n::nativeName(i18n::Lang::En),
-                                             MENU_LANGUAGE_EN, true, false,
-                                             cur == i18n::Lang::En});
-                    adv.children.push_back(std::move(lang));
-                }
 
-                adv.children.push_back({i18n::tr("日志"), MENU_OPEN_LOG});
+                adv.children.push_back({"Logs", MENU_OPEN_LOG});
 
                 menu.push_back(std::move(adv));
             }
@@ -5373,10 +5250,10 @@ int main(int argc, char** argv) {
             // 版本号直接写在菜单项上 —— 用户想确认「我装的是哪一版」时
             // 不用点开弹窗，右键托盘图标一眼就能看到。弹窗里那一行仍保留
             // （那里还带对端固件和项目主页）。
-            menu.push_back({std::string(i18n::tr("关于")) + "  v" + kAppVersion,
+            menu.push_back({std::string("About") + "  v" + kAppVersion,
                             MENU_ABOUT});
             menu.push_back({"", 0, true, true, false});
-            menu.push_back({i18n::tr("退出"), MENU_QUIT});
+            menu.push_back({"Quit", MENU_QUIT});
 
             // 打点：TrackPopupMenu 跑的是模态消息循环，主循环在里面停摆。
             // 这一步卡住的话用户看到的就是"点托盘没反应"。
@@ -5404,10 +5281,10 @@ int main(int argc, char** argv) {
                         auto it = std::find(v.begin(), v.end(), did);
                         if (it == v.end()) {
                             v.push_back(did);
-                            logLine("已隐藏设备: " + all[idx].name);
+                            logLine("hidden devices: " + all[idx].name);
                         } else {
                             v.erase(it);
-                            logLine("已恢复显示设备: " + all[idx].name);
+                            logLine("shown again: " + all[idx].name);
                         }
                         saveConfig(cfgPath, cfg);
                     }
@@ -5419,7 +5296,7 @@ int main(int argc, char** argv) {
                     cfg.captureDeviceId.clear();
                     setCaptureDeviceId(std::string());
                     saveConfig(cfgPath, cfg);
-                    logLine("采集设备改为跟随系统默认，重连生效");
+                    logLine("capture device now follows the system default, reconnect to apply");
                     if (sess.running.load()) {
                         sess.teardown();
                         tryConnect();
@@ -5433,8 +5310,8 @@ int main(int argc, char** argv) {
                         cfg.captureDeviceId = g_captureDevices[ci].first;
                         setCaptureDeviceId(cfg.captureDeviceId);
                         saveConfig(cfgPath, cfg);
-                        logLine("采集设备改为: " + g_captureDevices[ci].second +
-                                "，重连生效");
+                        logLine("capture device changed to: " + g_captureDevices[ci].second +
+                                ", reconnect to apply");
                         if (sess.running.load()) {
                             sess.teardown();
                             tryConnect();
@@ -5464,10 +5341,10 @@ int main(int argc, char** argv) {
                     sess.usingRememberedHost.store(false);
                     std::string err;
                     if (!sess.start(err)) {
-                        logLine("启动失败: " + err);
-                        tray.setTooltip(i18n::tr("AirPlay Bridge - 启动失败"));
+                        logLine("Failed to start: " + err);
+                        tray.setTooltip("AirPlay Bridge - Startup failed");
                         tray.notify(kAppDisplayName,
-                                std::string(i18n::tr("启动失败: ")) + err);
+                                std::string("Failed to start: ") + err);
                     } else {
                         cfg.lastHost = sess.host;
                         if (!sess.deviceId.empty()) cfg.lastDeviceId = sess.deviceId;
@@ -5482,11 +5359,11 @@ int main(int argc, char** argv) {
                 if (id >= kLatencyMenuBase && id < kLatencyMenuBase + kLatencyLevelCount) {
                     cfg.latencyMs = kLatencyLevels[id - kLatencyMenuBase].ms;
                     saveConfig(cfgPath, cfg);
-                    logLine("延迟切换为 " + std::to_string(cfg.latencyMs) + "ms，重连生效");
+                    logLine("latency switched to " + std::to_string(cfg.latencyMs) + " ms, reconnect to apply");
                     tray.notify(kAppDisplayName,
-                                    std::string(i18n::tr("延迟已设为 ")) +
+                                    std::string("Latency set to ") +
                                     std::to_string(cfg.latencyMs) +
-                                    i18n::tr("ms，正在重连…"));
+                                    " ms - reconnecting...");
                     // 延迟写在握手参数里，必须重连才生效
                     if (sess.running.load()) {
                         sess.teardown();
@@ -5501,11 +5378,11 @@ int main(int argc, char** argv) {
                     if (picked > 0 && picked != cfg.latencyMs) {
                         cfg.latencyMs = picked;
                         saveConfig(cfgPath, cfg);
-                        logLine("延迟改为 " + std::to_string(picked) + "ms，重连生效");
+                        logLine("latency changed to " + std::to_string(picked) + " ms, reconnect to apply");
                         tray.notify(kAppDisplayName,
-                                        std::string(i18n::tr("延迟已设为 ")) +
+                                        std::string("Latency set to ") +
                                         std::to_string(picked) +
-                                        i18n::tr("ms，正在重连…"));
+                                        " ms - reconnecting...");
                         if (sess.running.load()) {
                             sess.teardown();
                             tryConnect();
@@ -5514,34 +5391,11 @@ int main(int argc, char** argv) {
                     return;
                 }
 
-                // 音量档位
-                if (id >= kVolumeMenuBase && id < kVolumeMenuBase + kVolumeLevelCount) {
-                    const int v = kVolumeLevels[id - kVolumeMenuBase].pct;
-                    cfg.volume = v;
-                    saveConfig(cfgPath, cfg);
-                    // 音量是运行时参数，改了立刻生效，不用重连
-                    if (sess.sender) sess.sender->setVolume(v);
-                    logLine("音量改为 " + std::to_string(v) + "%");
-                    return;
-                }
-                if (id == MENU_VOLUME_CUSTOM) {
-                    const int v = showVolumeDialog(cfg.volume, tray.handle());
-                    // 值没变就什么都不做（不必写盘，也不必再发一次网络命令）。
-                    if (v >= 0 && v != cfg.volume) {
-                        cfg.volume = v;
-                        saveConfig(cfgPath, cfg);
-                        if (sess.sender) sess.sender->setVolume(v);
-                        logLine("音量改为 " + std::to_string(v) + "%");
-                    }
-                    return;
-                }
-
-                // 音质档位
                 if (id >= kQualityMenuBase && id < kQualityMenuBase + kQualityLevelCount) {
                     cfg.qualityLevel = kQualityLevels[id - kQualityMenuBase].value;
                     saveConfig(cfgPath, cfg);
-                    logLine("音质档位改为 " + std::to_string(cfg.qualityLevel) + "，重连生效");
-                    tray.notify(kAppDisplayName, i18n::tr("音质已调整，正在重连…"));
+                    logLine("quality level changed to " + std::to_string(cfg.qualityLevel) + ", reconnect to apply");
+                    tray.notify(kAppDisplayName, "Quality changed - reconnecting...");
                     // 重采样器在会话建立时初始化，要重连才生效
                     if (sess.running.load()) {
                         sess.teardown();
@@ -5555,8 +5409,8 @@ int main(int argc, char** argv) {
                     if (q >= 0 && q != cfg.qualityLevel) {
                         cfg.qualityLevel = q;
                         saveConfig(cfgPath, cfg);
-                        logLine("音质档位改为 " + std::to_string(q) + "，重连生效");
-                        tray.notify(kAppDisplayName, i18n::tr("音质已调整，正在重连…"));
+                        logLine("quality level changed to " + std::to_string(q) + ", reconnect to apply");
+                        tray.notify(kAppDisplayName, "Quality changed - reconnecting...");
                         if (sess.running.load()) {
                             sess.teardown();
                             tryConnect();
@@ -5570,7 +5424,7 @@ int main(int argc, char** argv) {
                     cfg.standbyEnabled = true;
                     cfg.standbyTenths = kStandbyLevels[id - kStandbyMenuBase].tenths;
                     saveConfig(cfgPath, cfg);
-                    logLine("静音待机改为 " + tenthsToSecsText(cfg.standbyTenths));
+                    logLine("silence standby changed to " + tenthsToSecsText(cfg.standbyTenths));
                     // 阈值是主循环每次检查现读的，改了立刻生效，不用重连
                     return;
                 }
@@ -5585,15 +5439,15 @@ int main(int argc, char** argv) {
                         cfg.standbyEnabled = true;
                         saveConfig(cfgPath, cfg);
                         logLine(picked > 0
-                                    ? ("静音待机改为 " + tenthsToSecsText(picked))
-                                    : std::string("静音待机已关闭（滑块拉到 0）"));
+                                    ? ("silence standby changed to " + tenthsToSecsText(picked))
+                                    : std::string("silence standby off (slider at 0)"));
                     }
                     return;
                 }
                 if (id == MENU_STANDBY + 1000) {   // "关闭（不自动待机）"
                     cfg.standbyEnabled = false;
                     saveConfig(cfgPath, cfg);
-                    logLine("静音待机已关闭");
+                    logLine("silence standby off");
                     // 关掉时如果正处在待机，要立刻醒回来 ——
                     // 否则会卡在"用户以为没开待机，实际连接是断的"。
                     if (sess.standbyActive.load()) {
@@ -5604,27 +5458,6 @@ int main(int argc, char** argv) {
                 }
                 if (id == MENU_STANDBY) return;   // 父项，展开用，点它本身不做事
 
-                if (id == MENU_LANGUAGE_EN || id == MENU_LANGUAGE_ZH) {
-                    cfg.language = (id == MENU_LANGUAGE_ZH) ? "zh" : "en";
-                    i18n::setLang(i18n::fromConfigValue(cfg.language));
-                    saveConfig(cfgPath, cfg);
-                    logLine("界面语言切换为 " + cfg.language);
-                    // 菜单是每次弹出时重建的，下次打开就是新语言 —— 不用重连。
-                    //
-                    // ★ 但 tooltip 和常驻提示都是**已经翻译好的成品文本**，
-                    //   不重算就会一直留着旧语言（用户切到英文后悬停托盘仍是中文）。
-                    //   tooltip 用当前连接状态重设一次；常驻提示存的是成品字符串、
-                    //   没有"原文 → 译文"的映射，无法逐条重译，直接清掉 ——
-                    //   下次状态变化会按新语言重新设置。
-                    tray.setTooltip(sess.connected.load()
-                                        ? i18n::tr("AirPlay Bridge - 已连接")
-                                        : i18n::tr("AirPlay Bridge - 未连接"));
-                    for (const char* key : {"no-device", "mute-healed", "virtual-cable",
-                                            "mute-nosignal", "config-recovered"}) {
-                        tray.clearAdvice(key);
-                    }
-                    return;
-                }
 
                 if (id == MENU_MUTE_LOCAL) {
                     cfg.muteLocalOnConnect = !cfg.muteLocalOnConnect;
@@ -5648,11 +5481,10 @@ int main(int argc, char** argv) {
                                     cfg.localMutedByUs = false;
                                     saveConfig(cfgPath, cfg);
                                 }
-                                logLine("已恢复电脑扬声器的声音（开关关闭）");
+                                logLine("PC speaker sound restored (option turned off)");
                             } else {
-                                logLine("开关关闭后恢复电脑扬声器失败，保留标记稍后重试");
-                                tray.setAdvice("mute-restore-failed", i18n::tr(
-                                    "电脑扬声器仍是静音（自动恢复失败）：请在系统里手动打开"));
+                                logLine("failed to restore PC speakers after turning the option off, flag kept for retry");
+                                tray.setAdvice("mute-restore-failed", "PC speakers are still muted (auto-restore failed) - please unmute them in Windows");
                             }
                         }
                     // ★ 用户重新打开开关 = 明确的"我要这个功能"，清掉放弃标记。
@@ -5672,13 +5504,13 @@ int main(int argc, char** argv) {
                         if (sess.running.load()) {
                             // 用户主动断开：标记一下，别再自动连回来
                             userDisconnected = true;
-                            sess.teardown("用户手动断开");
+                            sess.teardown("disconnected by user");
                             tray.setConnected(false);
-                            tray.setTooltip(i18n::tr("AirPlay Bridge - 已断开（手动）"));
+                            tray.setTooltip("AirPlay Bridge - Disconnected (manual)");
                             // 「被反复踢」的提示是给连接中的场景的：用户自己
                             // 断开后它就没有意义了，必须跟着状态撤掉。
                             tray.clearAdvice("kicked");
-                            logLine("用户手动断开，暂停自动重连");
+                            logLine("disconnected by user, auto reconnect paused");
                         } else {
                             // 用户手动连接：清掉标记，恢复正常
                             userDisconnected = false;
@@ -5690,11 +5522,11 @@ int main(int argc, char** argv) {
                         sess.teardown();
                         cfg.lastDeviceId.clear();   // 强制重新选择
                         tray.setConnected(false);
-                        tray.setTooltip(i18n::tr("AirPlay Bridge - 扫描中"));
+                        tray.setTooltip("AirPlay Bridge - Scanning");
 
                         // 先给个反馈再扫。扫描要一两秒，期间主循环是卡住的，
                         // 没有这句话用户会以为点击没生效。
-                        tray.notify(kAppDisplayName, i18n::tr("正在扫描局域网设备…"));
+                        tray.notify(kAppDisplayName, "Scanning the local network...");
                         // 用户点重新扫描就是要刷新 —— 必须真扫，不能被缓存挡住。
                         setPhase(PHASE_SCAN);
                         {
@@ -5725,8 +5557,8 @@ int main(int argc, char** argv) {
                                 detail += d.name + " / " + d.model;
                                 if (d.isAirPlay2) detail += " / AP2";
                             }
-                            logLine("扫描完成，找到 " +
-                                    std::to_string(discovered.size()) + " 台设备" +
+                            logLine("scan finished, found " +
+                                    std::to_string(discovered.size()) + " devices" +
                                     (detail.empty() ? std::string() : (": " + detail)));
                         }
 
@@ -5739,11 +5571,11 @@ int main(int argc, char** argv) {
                             // 扫不到也给个明确交代，并提示该查什么。
                             // ★ 三条都要过 tr() —— 原来直接写中文，
                             //   英文界面的重新扫描结果里会冒出中文（2026-10-24 复查）。
-                            sub.push_back({i18n::tr("未找到设备"), 0, false, false, false});
+                            sub.push_back({"No devices found", 0, false, false, false});
                             sub.push_back({"", 0, true, true, false});
-                            sub.push_back({i18n::tr("请确认 HomePod 已通电"), 0, false, false, false});
-                            sub.push_back({i18n::tr("且与电脑在同一 WiFi"), 0, false, false, false});
-                            tray.setTooltip(i18n::tr("AirPlay Bridge - 未找到设备"));
+                            sub.push_back({"Make sure the HomePod is powered on", 0, false, false, false});
+                            sub.push_back({"and on the same Wi-Fi as this PC", 0, false, false, false});
+                            tray.setTooltip("AirPlay Bridge - No devices found");
                         } else {
                             for (size_t i = 0; i < discovered.size(); ++i) {
                                 sub.push_back({deviceMenuLabel(discovered[i]),
@@ -5751,8 +5583,8 @@ int main(int argc, char** argv) {
                                                true, false, false});
                             }
                             tray.setTooltip(
-                                std::string(i18n::tr("AirPlay Bridge - 找到 ")) +
-                                std::to_string(discovered.size()) + i18n::tr(" 台设备"));
+                                std::string("AirPlay Bridge - Found ") +
+                                std::to_string(discovered.size()) + " devices");
                         }
 
                         tray.showMenu(sub, [&](int sid) {
@@ -5768,10 +5600,10 @@ int main(int argc, char** argv) {
                             sess.usingRememberedHost.store(false);
                             std::string err;
                             if (!sess.start(err)) {
-                                logLine("启动失败: " + err);
-                                tray.setTooltip(i18n::tr("AirPlay Bridge - 启动失败"));
+                                logLine("Failed to start: " + err);
+                                tray.setTooltip("AirPlay Bridge - Startup failed");
                                 tray.notify(kAppDisplayName,
-                                std::string(i18n::tr("启动失败: ")) + err);
+                                std::string("Failed to start: ") + err);
                             } else {
                                 cfg.lastHost = sess.host;
                                 if (!sess.deviceId.empty()) cfg.lastDeviceId = sess.deviceId;
@@ -5795,32 +5627,31 @@ int main(int argc, char** argv) {
                         //   2) 那一份跑完后弹的结果提示框。
                         // 已经有规则就直接告知，不再走提权 —— 免得多弹一次 UAC。
                         if (firewallRuleExists()) {
-                            logLine("「连接诊断」：本机已有放行规则，无需重复添加");
+                            logLine("Connection diagnostics: firewall rule already present");
                             // 用 (wchar_t)10 拼换行，避免在源码里写转义字符。
                             const wchar_t kNLw = static_cast<wchar_t>(10);
                             std::wstring tip;
-                            tip += i18n::trw("本机已有本程序的放行规则，无需重复添加。");
+                            tip += std::wstring(L"The firewall rule for this app already exists — nothing to add.");
                             tip += kNLw; tip += kNLw;
-                            tip += i18n::trw("若仍连不上，请确认接收端与本程序在同一网络下。");
+                            tip += std::wstring(L"If it still won't connect, check that the receiver is on the same network.");
                             promptUser(tip.c_str(),
                                         kAppDisplayNameW, MB_OK);
                             break;
                         }
-                        logLine("用户点击「连接诊断」，请求提权添加防火墙入站规则");
+                        logLine("Connection diagnostics clicked, requesting elevation to add the firewall rule");
                         {
                         const FirewallFixOutcome ow = elevateAndRunFixFirewall();
                         if (ow == FirewallFixOutcome::NotStarted) {
                             // UAC 被拒绝或进程拉不起来：规则一个字都没改。
                             // 原来这里什么都不说 —— 用户点了菜单、又点了「否」，
                             // 界面上毫无反应，分不清是取消了还是没生效。
-                            tray.notify(kAppDisplayName, i18n::tr(
-                                "连接诊断已取消：防火墙规则未改动"));
+                            tray.notify(kAppDisplayName, "Connection check cancelled - the firewall rule was not changed");
                         } else if (ow == FirewallFixOutcome::StartedOk && sess.running.load()) {
                             // 规则刚加上，但已建立的会话不会自己重连 ——
                             // runFixFirewall 的提示写着「程序正在重连」，
                             // 不主动连一次就是文案骗人。
-                            logLine("放行规则已更新，主动重连一次使其生效");
-                            sess.teardown("连接诊断后重连");
+                            logLine("firewall rule updated, reconnecting once to apply it");
+                            sess.teardown("reconnect after connection diagnostics");
                             tryConnect();
                         }
                         }
@@ -5831,11 +5662,10 @@ int main(int argc, char** argv) {
                         // 只会以为「点了没用」，也不知道为什么。
                         const bool want = !isAutoStartEnabled();
                         if (setAutoStart(want)) {
-                            logLine(want ? "开机自启已开启" : "开机自启已关闭");
+                            logLine(want ? "auto-start turned on" : "auto-start turned off");
                         } else {
-                            logLine("开机自启设置失败（注册表 Run 项不可写）");
-                            tray.notify(kAppDisplayName, i18n::tr(
-                                "无法修改开机自启：注册表不允许写入，请检查系统策略"));
+                            logLine("failed to set auto-start (registry Run key not writable)");
+                            tray.notify(kAppDisplayName, "Could not change auto-start: the registry is not writable. Check your system policy.");
                         }
                         break;
                     }
@@ -5848,7 +5678,7 @@ int main(int argc, char** argv) {
                         if (reinterpret_cast<INT_PTR>(ShellExecuteA(
                                 nullptr, "open", appDataDir().c_str(),
                                 nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
-                            logLine("打开数据目录失败：ShellExecute 出错");
+                            logLine("failed to open the data folder: ShellExecute error");
                         }
                         break;
                     case MENU_ABOUT: {
@@ -5859,28 +5689,28 @@ int main(int argc, char** argv) {
                         // 有新版本时它会再弹一个窗；已是最新则完全静默。
                         std::string about = "AirPlay Bridge";
                         about += char(10); about += char(10);
-                        about += std::string(i18n::tr("版本")) + " v" + kAppVersion;
+                        about += std::string("Version") + " v" + kAppVersion;
                         // 运行模式：用户报「电脑和音箱同时响」时，这一行直接给出
                         // 是「接管」还是「监听复制」—— 前者电脑不出声，后者会。
                         // 原来只能靠"没装虚拟声卡"去推，还要翻日志。
                         about += char(10);
-                        about += std::string(i18n::tr("运行模式")) + ": " +
+                        about += std::string("Mode") + ": " +
                                  (g_takeoverActive.load()
-                                      ? i18n::tr("接管（电脑不出声）")
-                                      : i18n::tr("监听复制（电脑同时出声）"));
+                                      ? "Takeover (this PC stays silent)"
+                                      : "Mirroring (this PC also plays)");
                         // 已连接时补一行对端固件。
                         // 排查「连上了没声音」时，用户截这张图就够 ——
                         // 不用先教他去翻日志找 osvers。
                         if (sess.connected.load() && !sess.deviceFirmware.empty()) {
                             about += char(10);
-                            about += std::string(i18n::tr("对端设备")) + ": " +
+                            about += std::string("Device") + ": " +
                                      (sess.deviceName.empty() ? sess.host : sess.deviceName) +
                                      "  ·  " + sess.deviceFirmware;
                         }
                         about += char(10); about += char(10);
                         // 日志路径也放进来：用户要贴日志/找日志时，
                         // 这张截图里就有位置，不必再教他点菜单。
-                        about += std::string(i18n::tr("日志")) + ": " +
+                        about += std::string("Logs") + ": " +
                                  appDataDir() + "bridge.log";
                         about += char(10); about += char(10);
                         about += kProjectUrl;
@@ -5891,7 +5721,7 @@ int main(int argc, char** argv) {
                             if (need > 1)
                                 MultiByteToWideChar(CP_UTF8, 0, about.c_str(), -1,
                                                     w.data(), need);
-                            const std::wstring aboutTitle = i18n::trw("关于");
+                            const std::wstring aboutTitle = std::wstring(L"About");
                             promptUser(w.c_str(), aboutTitle.c_str(),
                                        MB_OK | MB_SETFOREGROUND);
                         }
@@ -5909,7 +5739,7 @@ int main(int argc, char** argv) {
                         if (channel->running.load()) break;   // 防连点
                         channel->running.store(true);
                         channel->ready.store(false);
-                        logLine("开始检查更新，当前版本 " + std::string(kAppVersion));
+                        logLine("checking for updates, current version " + std::string(kAppVersion));
                         // 必须按值捕获 channel：线程是 detach 的，用户点「退出」后
                         // 它可能还在跑。共享状态活到线程结束，避免访问已析构的全局量。
                         std::thread([channel]() {
@@ -5963,29 +5793,29 @@ int main(int argc, char** argv) {
             if (r.state == UpdateState::Failed) {
                 // 「失败」必须能回答用户的下一个问题：是我的网，还是它限流？
                 // 原来只有一句「请稍后重试」，用户只能反复点。
-                tip += i18n::trw("检查更新失败：");
+                tip += std::wstring(L"Update check failed: ");
                 if (r.httpStatus == 0) {
-                    tip += i18n::trw("网络不可达或请求被拦截。请检查网络或代理后重试。");
+                    tip += std::wstring(L"the network is unreachable or the request was blocked. Check your network or proxy and try again.");
                 } else if (r.httpStatus == 403 || r.httpStatus == 429) {
-                    tip += i18n::trw("GitHub 接口暂时限流。请稍后重试，或直接打开发布页。");
+                    tip += std::wstring(L"GitHub is rate-limiting requests. Try again later, or open the releases page directly.");
                 } else if (r.httpStatus == 200) {
-                    tip += i18n::trw("GitHub 接口返回的内容无法解析。请稍后重试。");
+                    tip += std::wstring(L"GitHub returned a response that could not be parsed. Try again later.");
                 } else {
-                    tip += i18n::trw("GitHub 接口返回 HTTP ");
+                    tip += std::wstring(L"GitHub returned HTTP ");
                     tip += std::to_wstring(r.httpStatus);
-                    tip += i18n::trw("。请稍后重试。");
+                    tip += std::wstring(L". Try again later.");
                 }
             } else if (r.state == UpdateState::UpToDate) {
                 // 已是最新：**什么都不弹** ——
                 // 用户点「关于」只是想看版本，没更新就不该多一个窗打扰。
-                logLine("检查更新：已是最新版本 v" + std::string(kAppVersion));
+                logLine("update check: already on the latest version v" + std::string(kAppVersion));
                 tip.clear();
             } else {
-                tip += i18n::trw("发现新版本 ");
+                tip += std::wstring(L"New version available ");
                 tip += std::wstring(r.tag.begin(), r.tag.end());
-                tip += i18n::trw("（当前 v"); tip += cur; tip += L"）。";
-                tip += kNLw; tip += kNLw; tip += i18n::trw("是否前往下载？");
-                logLine("发现新版本 " + r.tag + "（当前 " + std::string(kAppVersion) + "）");
+                tip += std::wstring(L" (current v"); tip += cur; tip += L").";
+                tip += kNLw; tip += kNLw; tip += std::wstring(L"Open the download page?");
+                logLine("New version available " + r.tag + " (current " + std::string(kAppVersion) + ")");
                 const int r2 = promptUser(tip.c_str(), kAppDisplayNameW,
                                            MB_YESNO | MB_SETFOREGROUND);
                 if (r2 == IDYES && !r.url.empty()) {
@@ -5995,14 +5825,14 @@ int main(int argc, char** argv) {
                     //   中间人改包，就能让用户点一下「检查更新」打开任意东西。
                     //   只放行 https://github.com/ 开头的地址（纵深防御）。
                     if (r.url.rfind("https://github.com/", 0) != 0) {
-                        logLine("更新检查: 返回的链接不是 github.com，已忽略");
+                        logLine("update check: returned link is not on github.com, ignored");
                     } else if (reinterpret_cast<INT_PTR>(ShellExecuteA(
                                    nullptr, "open", r.url.c_str(),
                                    nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
                         // 拉不起浏览器时不能什么都不发生：用户刚点了「是」，
                         // 界面毫无反应只会让他再点一次。把地址直接给他。
-                        logLine("打开下载页失败：ShellExecute 出错");
-                        std::wstring msg = i18n::trw("无法自动打开浏览器，请手动访问：");
+                        logLine("failed to open the download page: ShellExecute error");
+                        std::wstring msg = std::wstring(L"Could not open the browser automatically. Please open this address manually:");
                         msg += kNLw;
                         msg += std::wstring(r.url.begin(), r.url.end());
                         promptUser(msg.c_str(), kAppDisplayNameW,
@@ -6015,9 +5845,9 @@ int main(int argc, char** argv) {
                 promptUser(tip.c_str(), kAppDisplayNameW,
                             MB_OK | MB_SETFOREGROUND);
                 logLine(r.state == UpdateState::Failed
-                            ? ("检查更新失败：" +
-                               (r.why.empty() ? std::string("未知原因") : r.why))
-                            : ("检查更新：已是最新版本 " + std::string(kAppVersion)));
+                            ? ("Update check failed: " +
+                               (r.why.empty() ? std::string("unknown reason") : r.why))
+                            : ("update check: already on the latest version " + std::string(kAppVersion)));
             }
         }
 
@@ -6041,9 +5871,9 @@ int main(int argc, char** argv) {
                     // 带「本轮增量」：累计值只说明历史总量，而看日志的人
                     // 想知道的是「这一段又丢了多少」——原来得自己做减法，
                     // 而且跨轮次还会把中间没记录的部分算错。
-                    logLine("音频丢帧：本轮 +" + std::to_string(dNow - lastDropped) +
-                            " 帧（累计 " + std::to_string(dNow) +
-                            " 帧推不进缓冲环，音频不连续会造成爆音）");
+                    logLine("audio frames dropped: +" + std::to_string(dNow - lastDropped) +
+                            " frames this round (total " + std::to_string(dNow) +
+                            " frames did not fit in the ring buffer; gaps will crackle)");
                     lastDropped = dNow;
                 }
 
@@ -6068,9 +5898,9 @@ int main(int argc, char** argv) {
                         if (!ringLowLogged || nowH - lastRingLowLog >= 60000) {
                             ringLowLogged  = true;
                             lastRingLowLog = nowH;
-                            logLine("本地缓冲见底：" + std::to_string(emptyTicks) +
-                                    " 轮抽完（窗口内最低水位 " + std::to_string(lowMs) +
-                                    " ms）—— 引擎会给这几包补零，音频短促断续");
+                            logLine("local buffer ran empty: " + std::to_string(emptyTicks) +
+                                    " ticks drained (lowest level in window " + std::to_string(lowMs) +
+                                    " ms). The engine pads these packets with silence, audio stutters");
                         }
                     } else {
                         ringLowLogged = false;
@@ -6088,9 +5918,9 @@ int main(int argc, char** argv) {
                         pk = g_peakWindow.exchange();
                     const bool loudNow = pk >= kSilencePeak;
                     if (loudNow != lastLevelLoud) {
-                        logLine(std::string(loudNow ? "采集到声音（" : "采集转入静音（") +
-                                "峰值 " + std::to_string(pk) +
-                                "，阈值 " + std::to_string(kSilencePeak) + "）");
+                        logLine(std::string(loudNow ? "audio captured (" : "capture went silent (") +
+                                "peak " + std::to_string(pk) +
+                                ", threshold " + std::to_string(kSilencePeak) + ")");
                         lastLevelLoud = loudNow;
                     }
 
@@ -6159,10 +5989,10 @@ int main(int argc, char** argv) {
                             //   下次真出问题时反而要多等 30 秒。
                             //   两个语义分开：一个管"判据多严"，一个管"日志说过没有"。
                             if (fromWake && pk >= kSilencePeak && !muteNoSignalLogged) {
-                                logLine("静音后窗口仍有电平（峰值 " +
+                                logLine("signal still present after muting (peak " +
                                         std::to_string(pk) +
-                                        "）—— 这台机器的采集不受静音影响，"
-                                        "无需撤销静音");
+                                        "). Capture on this PC is not affected by mute, "
+                                        "keeping the mute");
                                 muteNoSignalLogged = true;   // 只记一次
                             }
                             muteNoSignalPasses = 0;
@@ -6182,19 +6012,18 @@ int main(int argc, char** argv) {
                                     saveConfig(cfgPath, cfg);
                                 }
                                 logLine(fromWake
-                                    ? "待机唤醒后静音状态下采不到任何电平 —— "
-                                      "这台机器的驱动会把环回一起静掉。"
-                                      "已撤销静音，本次运行不再自动静音。"
-                                    : "采集端点在静音后收不到电平 —— "
-                                      "这台机器的驱动会把环回一起静掉。"
-                                      "已撤销静音，本次运行不再自动静音。");
+                                    ? "no signal at all while muted after waking from standby. "
+                                      "This PC's driver mutes loopback together with the speakers. "
+                                      "Mute undone, no more auto-mute in this run."
+                                    : "no signal on the capture endpoint after muting. "
+                                      "This PC's driver mutes loopback together with the speakers. "
+                                      "Mute undone, no more auto-mute in this run.");
                                 // 只写日志等于没说：用户看到的是「连上了没声音」，
                                 // 不会去翻日志。这里进 tooltip 常驻提示，
                                 // 一次就够（本次运行只加一次），不弹气泡。
                                 if (!muteAdviceShown) {
                                     muteAdviceShown = true;
-                                    tray.setAdvice("mute-nosignal", i18n::tr(
-                                        "驱动会随静音掐掉环回：已停止本机静音（可装 VB-Cable）"));
+                                    tray.setAdvice("mute-nosignal", "Driver mutes loopback when muted: auto-mute stopped (install VB-Cable)");
                                 }
                             }
                         }
@@ -6204,9 +6033,9 @@ int main(int argc, char** argv) {
                 }
 
                 if (cNow != lastClipped) {
-                    logLine("音频削波：本轮 +" + std::to_string(cNow - lastClipped) +
-                            " 次（累计 " + std::to_string(cNow) +
-                            " 次峰值触顶，系统混音可能过载会产生失真）");
+                    logLine("audio clipping: +" + std::to_string(cNow - lastClipped) +
+                            " this round (total " + std::to_string(cNow) +
+                            " full-scale peaks; the system mix may be overloaded and distort)");
                     lastClipped = cNow;
                 }
             }
@@ -6347,13 +6176,13 @@ int main(int argc, char** argv) {
                 // 看不出重连间隔已经从 5 秒退到 60 秒 —— 那条信息正是解释
                 // 「为什么这么久」的关键。只在数值真变化时记，不会每轮刷。
                 if (retryBackoffSec != prevBackoff) {
-                    logLine(std::string(kicked ? "被接收端断开" : "连接中断") +
-                            "：重连退避延长到 " + std::to_string(retryBackoffSec) + " 秒");
+                    logLine(std::string(kicked ? "disconnected by the receiver" : "connection lost") +
+                            ": reconnect backoff extended to " + std::to_string(retryBackoffSec) + " s");
                 }
             }
             if (sess.running.load() && sess.wantReconnect.load()) {
                 sess.wantReconnect.store(false);
-                sess.teardown("被接收端断开");
+                sess.teardown("disconnected by the receiver");
                 // 连续被踢到第 3 次时给一条能对症的提示。
                 //
                 // 「握手成功、几秒后又被断开」反复出现，最常见的成因是**另一台
@@ -6362,11 +6191,10 @@ int main(int argc, char** argv) {
                 // 用户很难自己想到是抢连。
                 ++kickedStreak;
                 if (kickedStreak == 3) {
-                    logLine("连续 3 次被接收端断开：常见原因是另一台设备也在连同一台接收端");
+                    logLine("disconnected by the receiver 3 times in a row: usually another device is using the same receiver");
                     // 日志只有翻文件的人看得到，而这件事用户能自己解决
                     // （把手机/平板从音箱上断开），必须说到界面上。
-                    tray.setAdvice("kicked", i18n::tr(
-                        "连续被断开：可能另一台设备也在连同一台音箱"));
+                    tray.setAdvice("kicked", "Disconnected repeatedly - another device may be connecting to the same speaker");
                 }
                 // ★ 用户主动断开之后不该被任何路径连回来 —— 包括「被踢」这一支。
                 //
@@ -6402,6 +6230,8 @@ int main(int argc, char** argv) {
             }
         }
 
+        syncVolume();
+
         // 主循环节拍：推流 8ms、空闲 20ms。
         //
         // 音频 pacer 的设计节拍是 8ms（kPacerMs），而 pacer 靠主循环里的
@@ -6425,7 +6255,7 @@ int main(int argc, char** argv) {
     // 看门狗内部每 500ms 检查一次 g_stop，最坏等 500ms 就退出来。
     if (watchdog.joinable()) watchdog.join();
 
-    sess.teardown("退出程序");
+    sess.teardown("quitting");
     // 兜底：万一断开那条路没走到，退出前保证端点恢复原状，
     // 否则用户会以为电脑没声音了。
     // 退出前最后一次尝试；失败也没机会重试了，至少留一条日志。
@@ -6444,7 +6274,7 @@ int main(int argc, char** argv) {
                 saveConfig(cfgPath, cfg);
             }
         } else {
-            logLine("退出时恢复电脑扬声器失败，保留落盘标记供下次启动重试");
+            logLine("failed to restore PC speakers on exit, flag kept for next start");
         }
     }
     tray.destroy();

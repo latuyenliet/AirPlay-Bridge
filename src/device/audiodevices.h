@@ -104,10 +104,10 @@ inline void audioOut(const char* fmt, ...) {
 
 inline std::string audioDevName(IMMDevice* d) {
     ComPtr<IPropertyStore> ps;
-    if (FAILED(d->OpenPropertyStore(STGM_READ, &ps))) return "(未命名设备)";
+    if (FAILED(d->OpenPropertyStore(STGM_READ, &ps))) return "(unnamed device)";
     PROPVARIANT pv;
     PropVariantInit(&pv);
-    std::string out = "(未命名设备)";
+    std::string out = "(unnamed device)";
     if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
         char b[512] = {};
         WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, b, 511, nullptr, nullptr);
@@ -130,14 +130,14 @@ inline void printAudioDevices(const std::string& captureId = std::string(),
     ComPtr<IMMDeviceEnumerator> en;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                 IID_PPV_ARGS(&en)))) {
-        audioOut("(取不到设备枚举器)\n");
+        audioOut("(cannot get the device enumerator)\n");
         return;
     }
 
-    audioOut("=== 默认播放设备 ===\n");
+    audioOut("=== Default playback devices ===\n");
     // 说明程序到底采哪个：不指定采集端点时采的就是这里列出的默认端点，
     // 指定了则采那一个（见下面的「当前采集端点」段）。
-    audioOut("  （未指定采集端点时，程序采的就是这里的默认输出端点）\n");
+    audioOut("  (without a chosen capture endpoint, this default output is what gets captured)\n");
     struct { const char* label; ERole role; } roles[] = {
         {"Console       ", eConsole},
         {"Multimedia    ", eMultimedia},
@@ -148,13 +148,13 @@ inline void printAudioDevices(const std::string& captureId = std::string(),
         if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, r.role, &dev)))
             audioOut("  %s => %s\n", r.label, audioDevName(dev.Get()).c_str());
         else
-            audioOut("  %s => (无)\n", r.label);
+            audioOut("  %s => (none)\n", r.label);
     }
 
-    audioOut("\n=== 活动输出设备 ===\n");
+    audioOut("\n=== Active output devices ===\n");
     ComPtr<IMMDeviceCollection> coll;
     if (FAILED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &coll))) {
-        audioOut("  (枚举失败)\n");
+        audioOut("  (enumeration failed)\n");
         return;
     }
 
@@ -181,11 +181,11 @@ inline void printAudioDevices(const std::string& captureId = std::string(),
         if (isCapture) captureMarked = true;
 
         audioOut("  %s%s\n", audioDevName(dev.Get()).c_str(),
-                 isCapture ? "    ← 当前采集" : "");
+                 isCapture ? "    <- capturing" : "");
 
         ComPtr<IAudioClient> client;
         if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client))) {
-            audioOut("       (打不开)\n");
+            audioOut("       (cannot open)\n");
             continue;
         }
 
@@ -194,7 +194,7 @@ inline void printAudioDevices(const std::string& captureId = std::string(),
 
         REFERENCE_TIME def = 0, minP = 0;
         client->GetDevicePeriod(&def, &minP);
-        audioOut("       %u Hz / %u ch  |  默认周期 %.2f ms  最小周期 %.2f ms\n",
+        audioOut("       %u Hz / %u ch  |  default period %.2f ms  min period %.2f ms\n",
                  fmt->nSamplesPerSec, fmt->nChannels,
                  def / 10000.0, minP / 10000.0);
         CoTaskMemFree(fmt);
@@ -202,7 +202,7 @@ inline void printAudioDevices(const std::string& captureId = std::string(),
 
     // 输入设备与串流采集无关（本程序采的是**输出端点的环回**），
     // 列出来只是完整起见 —— 加一句说明，免得用户以为要在这里选麦克风。
-    audioOut("\n=== 活动输入设备（仅供参照，串流不使用） ===\n");
+    audioOut("\n=== Active input devices (reference only, not streamed) ===\n");
     ComPtr<IMMDeviceCollection> caps;
     if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &caps))) {
         UINT32 cn = 0;
@@ -215,36 +215,36 @@ inline void printAudioDevices(const std::string& captureId = std::string(),
     }
 
     // 一句话结论，省得用户自己在上面那堆里找「程序到底采的是哪个」。
-    audioOut("\n=== 当前采集端点 ===\n");
+    audioOut("\n=== Current capture endpoint ===\n");
     if (captureId.empty()) {
-        audioOut("  跟随系统默认输出设备（未指定）\n");
+        audioOut("  following the system default output (none chosen)\n");
     } else if (captureMarked) {
-        audioOut("  指定端点已在活动输出设备中标出（← 当前采集）\n");
+        audioOut("  the chosen endpoint is marked above (<- capturing)\n");
     } else {
         // 指定了但不在活动列表里：常见于端点被拔出/禁用，或换了设备后
         // GUID 变了 —— 这正是「显示已连接但没声音」的典型原因。
-        audioOut("  指定的端点当前不在活动设备列表中（可能已被拔出或禁用）\n");
+        audioOut("  the chosen endpoint is not in the active list (maybe unplugged or disabled)\n");
         // 完整 id 打全：配置文件里的 captureDeviceId 就是这个值，
         // 用户要手工核对/回填时能直接复制，缩略了反而没法用。
         audioOut("  id: %s\n", captureId.c_str());
     }
     // 指明去哪改：诊断输出只回答「现在是什么」，改要在菜单里做。
-    audioOut("  （可在托盘菜单「设备 › 采集设备」里切换）\n");
+    audioOut("  (change it from the tray menu: Devices > Capture from)\n");
 
     // 接管模式是否可用 —— 「电脑和音箱同时出声」十有八九是因为缺这个。
-    audioOut("\n=== 虚拟声卡（接管模式） ===\n");
+    audioOut("\n=== Virtual sound card (takeover mode) ===\n");
     if (virtualSink < 0) {
-        audioOut("  （未检测）\n");
+        audioOut("  (not checked)\n");
     } else if (virtualSink == 1) {
-        audioOut("  已检测到虚拟输出端点：可以接管系统声音，本机不出声\n");
+        audioOut("  virtual output found: system audio can be taken over, PC stays silent\n");
     } else {
-        audioOut("  未检测到虚拟输出端点：系统声音会同时送往电脑输出"
-                 "（装 VB-Cable 后可接管）\n");
+        audioOut("  no virtual output found: system audio also goes to the PC output"
+                 " (install VB-Cable for takeover)\n");
     }
 
     // 输出位置的提示：从没有控制台的父进程（双击、计划任务）拉起时，
     // 终端里看不到这段，唯一能看的地方就是这个日志文件。
-    audioOut("\n输出同时写入: %s\n", audioDevLogPath().c_str());
+    audioOut("\noutput also written to: %s\n", audioDevLogPath().c_str());
 }
 
 } // namespace fxchain

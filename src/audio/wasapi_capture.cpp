@@ -383,8 +383,8 @@ bool WasapiCapture::open(std::string* errOut) {
             // 回退成功也要留下「为什么回退」—— 用户报「音源不对」时，
             // 没有这条就只能靠猜（P3-1）。
             if (errOut) {
-                *errOut += "配置的采集端点打开失败（" + err +
-                           "），已回退到系统默认设备；";
+                *errOut += "failed to open the configured capture endpoint (" + err +
+                           "), fell back to the system default device; ";
             }
         }
     }

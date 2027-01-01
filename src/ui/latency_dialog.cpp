@@ -14,7 +14,6 @@
 #define NOMINMAX
 
 #include "latency_dialog.h"
-#include "i18n.h"
 #include "darkmode.h"
 
 #include <windows.h>
@@ -491,8 +490,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // 固定文案只做一次 UTF-8→UTF-16：paint 每次重绘都转换一遍
             // 是纯浪费（hint 有几十上百字，拖动时每秒上百次）。
             st->wHint   = utf8ToWide(st->spec->hint);
-            st->wApply  = i18n::trw("应用");
-            st->wCancel = i18n::trw("取消");
+            st->wApply  = std::wstring(L"Apply");
+            st->wCancel = std::wstring(L"Cancel");
 
             RECT wrc{0, 0, st->w, st->h};
             AdjustWindowRectEx(&wrc, WS_POPUP | WS_CAPTION | WS_SYSMENU,
@@ -740,34 +739,25 @@ const char* latencyGrade(int ms) {
     //   105ms 零星爆音 / 110ms 基本不爆 / 150ms 完全流畅 / 200ms 很难听到
     // 档位调整到 130/150/200/250/300 后，分界随之对齐：
     //   130 是新的最低档（离 110 的"基本不爆"仍有距离）
-    if (ms < 150) return i18n::tr("可能爆音");
-    if (ms < 200) return i18n::tr("偶有爆音");
-    if (ms < 250) return i18n::tr("稳定");
-    return i18n::tr("推荐");
-}
-const char* volumeGrade(int pct) {
-    if (pct == 0)  return i18n::tr("静音");
-    if (pct < 30)  return i18n::tr("很轻");
-    if (pct < 60)  return i18n::tr("适中");
-    if (pct < 85)  return i18n::tr("较响");
-    return i18n::tr("很响");
+    if (ms < 150) return "May crackle";
+    if (ms < 200) return "Occasional crackle";
+    if (ms < 250) return "Stable";
+    return "Recommended";
 }
 // 待机时长评价，参数是十分之一秒（50 = 5.0 秒）。
 const char* standbyGrade(int tenths) {
-    if (tenths <= 0)   return i18n::tr("关闭");
-    if (tenths < 75)  return i18n::tr("偏激进");
-    if (tenths < 125) return i18n::tr("适中");
-    if (tenths < 175) return i18n::tr("较保守");
-    return i18n::tr("最保守");
+    if (tenths <= 0)   return "Off";
+    if (tenths < 75)  return "Aggressive";
+    if (tenths < 125) return "Moderate";
+    if (tenths < 175) return "Conservative";
+    return "Most conservative";
 }
 } // namespace
 
 int showLatencyDialog(int currentMs, HWND owner) {
     SliderDialogSpec spec;
-    spec.title = i18n::tr("AirPlay Bridge — 延迟调节");
-    spec.hint = i18n::tr(
-        "拖到不爆音的最低位置就是最优解。低于 150ms 可能出现爆音，越低延迟越小，"
-        "但接收端缓冲不足会爆音或卡顿。");
+    spec.title = "AirPlay Bridge - Latency";
+    spec.hint = "Drag to the lowest position that doesn't crackle. Below 150 ms the receiver's buffer can run dry.";
     // 范围比档位宽：低端放到 100ms 让用户自己探边界（档位表最低是 130ms ——
     // 那是「推荐值」，滑块是「实验区间」，两者职责不同），
     // 高端给到 300ms 以容纳网络条件差、需要更大缓冲的场景。
@@ -791,18 +781,17 @@ const char* qualityLevelName(int q) {
     // 命名沿用音频软件惯例（SoX 用 quick/low/medium/high，
     // Audacity 用 Low/Medium/High/Best）：按快慢和质量命名，
     // 不用「关」这种会被误解成"没声音"的词。
-    if (q < 10)  return i18n::tr("快速");
-    if (q < 30)  return i18n::tr("标准");
-    if (q < 55)  return i18n::tr("高");
-    if (q < 80)  return i18n::tr("极高");
-    return i18n::tr("至臻");
+    if (q < 10)  return "Fast";
+    if (q < 30)  return "Standard";
+    if (q < 55)  return "High";
+    if (q < 80)  return "Very high";
+    return "Maximum";
 }
 
 int showQualityDialog(int currentLevel, HWND owner) {
     SliderDialogSpec spec;
-    spec.title = i18n::tr("AirPlay Bridge — 音质");
-    spec.hint = i18n::tr("声卡通常跑 48kHz，推给设备前要先转到 44.1kHz。"
-                         "越往右高频越干净，CPU 也越贵。");
+    spec.title = "AirPlay Bridge - Quality";
+    spec.hint = "Sound cards usually run at 48 kHz and must be converted to 44.1 kHz. Further right is cleaner but costs more CPU.";
     spec.minValue = 0;
     spec.maxValue = 100;
     spec.tickFreq = 0;
@@ -811,29 +800,15 @@ int showQualityDialog(int currentLevel, HWND owner) {
     return showSliderDialog(spec, currentLevel, owner);
 }
 
-int showVolumeDialog(int currentPct, HWND owner) {
-    SliderDialogSpec spec;
-    spec.title = i18n::tr("AirPlay Bridge — 音量调节");
-    spec.hint = i18n::tr("调节设备的播放音量，不影响电脑本身的音量。");
-    spec.minValue = 0;
-    spec.maxValue = 100;
-    spec.tickFreq = 0;
-    spec.unit = "%";
-    spec.grade = volumeGrade;
-    return showSliderDialog(spec, currentPct, owner);
-}
 
 int showStandbyDialog(int currentTenths, HWND owner) {
     SliderDialogSpec spec;
-    spec.title = i18n::tr("AirPlay Bridge — 无声音时待机");
-    spec.hint = i18n::tr("连续静音这么久之后断开与设备的连接，让屏幕熄灭；"
-                         "再有任何声音立刻重连。档位太短会在换歌、"
-                         "安静段落里误断，太长则熄屏迟钝。"
-                         "拖到最左边（0 秒）表示关掉这个功能。");
+    spec.title = "AirPlay Bridge - Standby when silent";
+    spec.hint = "Disconnects from the device after this long without sound so its screen turns off; any sound reconnects it. Too short drops during quiet passages, too long is slow to dim. Far left (0 s) turns this off.";
     spec.minValue = 0;     // 0 = 关闭（不参与静音计时）
     spec.maxValue = 3000;  // 300.0 秒；与 kStandbyLevels 的最大档一致
     spec.tickFreq = 0;
-    spec.unit = i18n::tr("秒");
+    spec.unit = "s";
     spec.displayDivisor = 10;   // 内部十分之一秒 -> 显示秒
     spec.displayDecimals = 1;   // "7.5 秒"
     spec.step = 1;              // 0.1 秒（内部最小单位）—— 无极调节

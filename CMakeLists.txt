@@ -83,7 +83,6 @@ add_executable(airplay_bridge WIN32
     # 主程序与配置
     src/app/airplay_bridge.cpp
     src/app/config_store.cpp
-    src/app/i18n.cpp
     # 音频：系统声音采集、音量与设备切换
     src/audio/wasapi_capture.cpp
     src/audio/sysvolume.cpp
@@ -208,12 +207,9 @@ endif()
 add_test(NAME tooltip_text COMMAND tooltip_text_test)
 
 # 词条查表：二分索引改造后仍要全覆盖、漏翻要原样返回（可读性回归）。
-add_executable(i18n_lookup_test src/app/i18n_lookup_test.cpp src/app/i18n.cpp)
-target_include_directories(i18n_lookup_test PRIVATE src/app)
-if(MSVC)
-    target_compile_options(i18n_lookup_test PRIVATE /W3 /utf-8)
-endif()
-add_test(NAME i18n_lookup COMMAND i18n_lookup_test)
+add_executable(volume_sync_test src/audio/volume_sync_test.cpp)
+target_include_directories(volume_sync_test PRIVATE src/audio)
+add_test(NAME volume_sync COMMAND volume_sync_test)
 
 # 主循环节拍：推流 8ms、空闲 20ms，两条契约都不能被改坏。
 add_executable(loop_tick_test src/app/loop_tick_test.cpp)

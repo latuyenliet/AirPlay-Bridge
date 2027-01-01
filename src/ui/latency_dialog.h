@@ -61,8 +61,6 @@ int showSliderDialog(const SliderDialogSpec& spec, int currentValue, HWND owner 
 //   （2026-10-23 外部审查 P3，2026-10-24 改正）
 int showLatencyDialog(int currentMs, HWND owner = nullptr);
 
-// 便捷封装：音量调节（0-100%）
-int showVolumeDialog(int currentPct, HWND owner = nullptr);
 
 // 便捷封装：重采样质量（0-100）
 int showQualityDialog(int currentLevel, HWND owner = nullptr);

@@ -75,3 +75,9 @@ jobs:
                 -DAIRPLAY_BUILD_TESTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           cmake --build tbuild --config Release --parallel
           ctest --test-dir tbuild -C Release --output-on-failure
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: airplay_bridge
+          path: build/Release/airplay_bridge.exe
+          if-no-files-found: error

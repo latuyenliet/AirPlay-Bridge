@@ -118,7 +118,6 @@ LanguageDetectionMethod=uilanguage
 ;   正常情况由 [Setup] 的 LanguageDetectionMethod=uilanguage 决定：
 ;   中文系统选 chinese，其余一律回落到这里的英文。
 Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "chinese"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

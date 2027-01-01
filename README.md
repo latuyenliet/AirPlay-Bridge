@@ -4,7 +4,6 @@
   <img src="src/icons/preview_connected.png" width="96" alt="Connected"> <img src="src/icons/preview_idle.png" width="96" alt="Idle">
 </p>
 
-**English** · [中文](README.zh-CN.md)
 
 Streams Windows system audio to AirPlay 2 devices, from the tray. A free,
 open-source replacement for TuneBlade after HomePod OS 27 — covers HomePod,
@@ -64,7 +63,7 @@ reaches the AirPlay device only. The cable never changes what gets streamed.
 - 🔇 Mutes this PC on connect, and restores the right device afterwards
 - 😴 Standby when silent — screen off, back on the first sound
 - 🖥 Starts at login, remembers settings, one instance at a time
-- 🌐 English or Chinese; ℹ️ version and update check under **About**
+- 🌐 🔊 Windows volume controls the receiver volume; ℹ️ version and update check under **About**
 
 ## 🖱 Usage
 

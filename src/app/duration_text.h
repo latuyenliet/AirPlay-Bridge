@@ -24,19 +24,19 @@ inline std::string durationText(long long ms) {
     if (totalSec < 60) {
         // 一位小数，便于看「刚连上就断」这类短会话
         char buf[32];
-        std::snprintf(buf, sizeof(buf), "%lld.%lld 秒",
+        std::snprintf(buf, sizeof(buf), "%lld.%lld s",
                       totalSec, (ms % 1000) / 100);
         return std::string(buf);
     }
     const long long totalMin = totalSec / 60;
     if (totalMin < 60) {
         char buf[48];
-        std::snprintf(buf, sizeof(buf), "%lld 分 %02lld 秒",
+        std::snprintf(buf, sizeof(buf), "%lld min %02lld s",
                       totalMin, totalSec % 60);
         return std::string(buf);
     }
     char buf[48];
-    std::snprintf(buf, sizeof(buf), "%lld 时 %02lld 分",
+    std::snprintf(buf, sizeof(buf), "%lld h %02lld min",
                   totalMin / 60, totalMin % 60);
     return std::string(buf);
 }
