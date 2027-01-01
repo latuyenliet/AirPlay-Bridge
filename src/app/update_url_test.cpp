@@ -28,13 +28,13 @@ int main() {
     };
 
     checkStr(parseLatestTagFromLocation(
-                 "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78"),
+                 "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78"),
              "v1.5.78", "标准 Location 解析");
     checkStr(parseLatestTagFromLocation(
-                 "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78/"),
+                 "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78/"),
              "v1.5.78", "尾部斜杠去掉");
     checkStr(parseLatestTagFromLocation(
-                 "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78?x=1"),
+                 "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78?x=1"),
              "v1.5.78", "查询串截掉");
     checkStr(parseLatestTagFromLocation(
                  "https://github.com/other/repo/releases/tag/v9"),
@@ -43,7 +43,7 @@ int main() {
     checkStr(parseLatestTagFromLocation("/relative/path"), "", "相对路径不认");
 
     checkStr(releasePageUrl("v1.5.78"),
-             "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78",
+             "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78",
              "由 tag 拼发布页");
     checkStr(releasePageUrl(""), "", "空 tag 不拼 URL");
 

@@ -13,8 +13,8 @@
 #endif
 
 #define AppName      "AirPlay Bridge"
-#define AppPublisher "RiverFlowsInUUU"
-#define AppURL       "https://github.com/RiverFlowsInUUU/AirPlay-Bridge"
+#define AppPublisher "latuyenliet"
+#define AppURL       "https://github.com/latuyenliet/AirPlay-Bridge"
 #define ExeName      "AirPlayBridge.exe"
 
 [Setup]
@@ -136,7 +136,7 @@ Source: "..\LICENSE";      DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}";           Filename: "{app}\{#ExeName}"
-Name: "{group}\卸载 {#AppName}";       Filename: "{uninstallexe}"
+Name: "{group}\Uninstall {#AppName}";       Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}";     Filename: "{app}\{#ExeName}"; Tasks: desktopicon
 
 [Run]
@@ -147,7 +147,7 @@ Name: "{autodesktop}\{#AppName}";     Filename: "{app}\{#ExeName}"; Tasks: deskt
 ;
 ; 用 --quiet 让它别弹提示框 —— 用户在等安装完成，不该再冒一个框；
 ; 成功与否都写进日志，而且程序启动时的自检还有一道兜底提示。
-Filename: "{app}\{#ExeName}"; Parameters: "--fix-firewall --quiet"; StatusMsg: "正在配置网络放行…"; Flags: runhidden waituntilterminated
+Filename: "{app}\{#ExeName}"; Parameters: "--fix-firewall --quiet"; StatusMsg: "Configuring the firewall rule..."; Flags: runhidden waituntilterminated
 Filename: "{app}\{#ExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
@@ -209,10 +209,10 @@ begin
   // Inno 字符串不处理 \ 转义，双写会展开成字面双反斜杠（P3-10）。
   Tool := ExpandConstant('{sys}\taskkill.exe');
   if not Exec(Tool, '/F /IM "' + AN + '"', '', SW_HIDE, ewWaitUntilTerminated, R) then
-    Log('结束旧实例：无法启动 taskkill（' + Tool + '）')
+    Log('stop old instance: cannot launch taskkill (' + Tool + ')')
   else
   begin
-    Log('结束旧实例：' + AN + ' -> taskkill 返回 ' + IntToStr(R));
+    Log('stop old instance: ' + AN + ' -> taskkill returned ' + IntToStr(R));
     if R = 0 then Killed := True;
   end;
 end;
@@ -228,7 +228,7 @@ begin
   if Killed then
     Sleep(2000)   // 真杀掉了才等句柄释放（这一步原来是无条件等）
   else
-    Log('结束旧实例：没有在运行的实例，跳过等待');
+    Log('stop old instance: nothing running, not waiting');
 end;
 
 function InitializeUninstall(): Boolean;
@@ -255,13 +255,13 @@ begin
       //   没人会点「确定」，安装程序会**永久挂起**，批量部署时卡死在那台机器上。
       //   静默场景改为写一条卸载日志，用户可以事后查看。
       if UninstallSilent then
-        Log('系统集成清理未完成：防火墙规则 / 开机自启项可能残留。')
+        Log('cleanup incomplete: firewall rule / auto-start entry may remain.')
       else
-        MsgBox('系统集成清理未完成（防火墙规则 / 开机自启项可能残留）。' + #13#10 + #13#10 +
-               '不影响卸载，但建议在卸载后手动检查：' + #13#10 +
-               '  · Windows 防火墙 → 高级设置 → 入站规则' + #13#10 +
-               '  · 任务管理器 → 启动应用' + #13#10 + #13#10 +
-               '程序仍会被正常卸载。',
+        MsgBox('Cleanup incomplete (the firewall rule / auto-start entry may remain).' + #13#10 + #13#10 +
+               'Uninstall continues, but please check these afterwards:' + #13#10 +
+               '  · Windows Firewall > Advanced settings > Inbound rules' + #13#10 +
+               '  · Task Manager > Startup apps' + #13#10 + #13#10 +
+               'The app will still be uninstalled.',
                mbInformation, MB_OK);
     end;
   end;
@@ -283,9 +283,9 @@ begin
       // 没人回答它，Inno 会取默认值，很容易误删用户数据。
       // 静默模式下**一律保留**配置，这也是卸载程序的通行做法。
       if UninstallSilent then exit;
-      if MsgBox('要不要一并删除配置和日志？' + #13#10 + #13#10 +
+      if MsgBox('Also delete settings and logs?' + #13#10 + #13#10 +
                 DataDir + #13#10 + #13#10 +
-                '选「否」会保留它们，以后重新安装可以继续使用原有设置。',
+                'Choose No to keep them for a future reinstall.',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(DataDir, True, True, True);
     end;

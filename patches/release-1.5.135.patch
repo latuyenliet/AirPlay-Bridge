@@ -1,0 +1,235 @@
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 447f9fa..ac92b20 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -1,4 +1,4 @@
+-name: 发布
++name: Release
+ 
+ # 只在**打 tag 发版**时跑完整构建。
+ #
+@@ -258,7 +258,7 @@ jobs:
+             echo ""
+             echo "---"
+             echo ""
+-            echo "**SHA-256**（下载后请核对）:"
++            echo "**SHA-256** (verify after download):"
+             echo ""
+             echo '```'
+             cat sha256.txt
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8fea2bc..99e68fb 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,6 +3,14 @@
+ 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，
+ 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
+ 
++## [1.5.135] - 2027-01-01
++
++### Changed
++
++- The Windows volume and mute keys now control the AirPlay receiver volume.
++- English only: UI, logs, console and installer.
++- Update checks now point to latuyenliet/AirPlay-Bridge.
++
+ ## [1.5.134] - 2026-12-08
+ 
+ **中文**
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 86258a9..42a2b46 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -42,7 +42,7 @@ endif()
+ # 2026-10-24：同一个 PROJECT_VERSION 现在还喂给 exe 的 VERSIONINFO 资源
+ # （见 src/icons/bridge.rc），资源管理器「属性 → 详细信息」才不空白。
+ # 仍是单一来源 —— 资源文件里不另存一份版本号。
+-project(airplay_bridge VERSION 1.5.134 LANGUAGES CXX)
++project(airplay_bridge VERSION 1.5.135 LANGUAGES CXX)
+ 
+ if(AIRPLAY_BRIDGE_ASAN)
+     add_compile_options(/fsanitize=address /Zi)
+diff --git a/installer/airplay-bridge.iss b/installer/airplay-bridge.iss
+index e7542e0..d770ae9 100644
+--- a/installer/airplay-bridge.iss
++++ b/installer/airplay-bridge.iss
+@@ -13,8 +13,8 @@
+ #endif
+ 
+ #define AppName      "AirPlay Bridge"
+-#define AppPublisher "RiverFlowsInUUU"
+-#define AppURL       "https://github.com/RiverFlowsInUUU/AirPlay-Bridge"
++#define AppPublisher "latuyenliet"
++#define AppURL       "https://github.com/latuyenliet/AirPlay-Bridge"
+ #define ExeName      "AirPlayBridge.exe"
+ 
+ [Setup]
+@@ -136,7 +136,7 @@ Source: "..\LICENSE";      DestDir: "{app}"; Flags: ignoreversion
+ 
+ [Icons]
+ Name: "{group}\{#AppName}";           Filename: "{app}\{#ExeName}"
+-Name: "{group}\卸载 {#AppName}";       Filename: "{uninstallexe}"
++Name: "{group}\Uninstall {#AppName}";       Filename: "{uninstallexe}"
+ Name: "{autodesktop}\{#AppName}";     Filename: "{app}\{#ExeName}"; Tasks: desktopicon
+ 
+ [Run]
+@@ -147,7 +147,7 @@ Name: "{autodesktop}\{#AppName}";     Filename: "{app}\{#ExeName}"; Tasks: deskt
+ ;
+ ; 用 --quiet 让它别弹提示框 —— 用户在等安装完成，不该再冒一个框；
+ ; 成功与否都写进日志，而且程序启动时的自检还有一道兜底提示。
+-Filename: "{app}\{#ExeName}"; Parameters: "--fix-firewall --quiet"; StatusMsg: "正在配置网络放行…"; Flags: runhidden waituntilterminated
++Filename: "{app}\{#ExeName}"; Parameters: "--fix-firewall --quiet"; StatusMsg: "Configuring the firewall rule..."; Flags: runhidden waituntilterminated
+ Filename: "{app}\{#ExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+ 
+ [UninstallDelete]
+@@ -209,10 +209,10 @@ begin
+   // Inno 字符串不处理 \ 转义，双写会展开成字面双反斜杠（P3-10）。
+   Tool := ExpandConstant('{sys}\taskkill.exe');
+   if not Exec(Tool, '/F /IM "' + AN + '"', '', SW_HIDE, ewWaitUntilTerminated, R) then
+-    Log('结束旧实例：无法启动 taskkill（' + Tool + '）')
++    Log('stop old instance: cannot launch taskkill (' + Tool + ')')
+   else
+   begin
+-    Log('结束旧实例：' + AN + ' -> taskkill 返回 ' + IntToStr(R));
++    Log('stop old instance: ' + AN + ' -> taskkill returned ' + IntToStr(R));
+     if R = 0 then Killed := True;
+   end;
+ end;
+@@ -228,7 +228,7 @@ begin
+   if Killed then
+     Sleep(2000)   // 真杀掉了才等句柄释放（这一步原来是无条件等）
+   else
+-    Log('结束旧实例：没有在运行的实例，跳过等待');
++    Log('stop old instance: nothing running, not waiting');
+ end;
+ 
+ function InitializeUninstall(): Boolean;
+@@ -255,13 +255,13 @@ begin
+       //   没人会点「确定」，安装程序会**永久挂起**，批量部署时卡死在那台机器上。
+       //   静默场景改为写一条卸载日志，用户可以事后查看。
+       if UninstallSilent then
+-        Log('系统集成清理未完成：防火墙规则 / 开机自启项可能残留。')
++        Log('cleanup incomplete: firewall rule / auto-start entry may remain.')
+       else
+-        MsgBox('系统集成清理未完成（防火墙规则 / 开机自启项可能残留）。' + #13#10 + #13#10 +
+-               '不影响卸载，但建议在卸载后手动检查：' + #13#10 +
+-               '  · Windows 防火墙 → 高级设置 → 入站规则' + #13#10 +
+-               '  · 任务管理器 → 启动应用' + #13#10 + #13#10 +
+-               '程序仍会被正常卸载。',
++        MsgBox('Cleanup incomplete (the firewall rule / auto-start entry may remain).' + #13#10 + #13#10 +
++               'Uninstall continues, but please check these afterwards:' + #13#10 +
++               '  · Windows Firewall > Advanced settings > Inbound rules' + #13#10 +
++               '  · Task Manager > Startup apps' + #13#10 + #13#10 +
++               'The app will still be uninstalled.',
+                mbInformation, MB_OK);
+     end;
+   end;
+@@ -283,9 +283,9 @@ begin
+       // 没人回答它，Inno 会取默认值，很容易误删用户数据。
+       // 静默模式下**一律保留**配置，这也是卸载程序的通行做法。
+       if UninstallSilent then exit;
+-      if MsgBox('要不要一并删除配置和日志？' + #13#10 + #13#10 +
++      if MsgBox('Also delete settings and logs?' + #13#10 + #13#10 +
+                 DataDir + #13#10 + #13#10 +
+-                '选「否」会保留它们，以后重新安装可以继续使用原有设置。',
++                'Choose No to keep them for a future reinstall.',
+                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+         DelTree(DataDir, True, True, True);
+     end;
+diff --git a/src/app/airplay_bridge.cpp b/src/app/airplay_bridge.cpp
+index 126a96a..b578c4d 100644
+--- a/src/app/airplay_bridge.cpp
++++ b/src/app/airplay_bridge.cpp
+@@ -289,7 +289,7 @@ constexpr const char* kAppDisplayName  = "AirPlay Bridge";
+ constexpr const wchar_t* kAppDisplayNameW = L"AirPlay Bridge";
+ 
+ // 项目主页。「关于」里点一下跳这里。
+-constexpr const char* kProjectUrl = "https://github.com/RiverFlowsInUUU/AirPlay-Bridge";
++constexpr const char* kProjectUrl = "https://github.com/latuyenliet/AirPlay-Bridge";
+ 
+ // ============================================================
+ // 检查更新（托盘菜单）
+@@ -301,7 +301,7 @@ constexpr const char* kProjectUrl = "https://github.com/RiverFlowsInUUU/AirPlay-
+ //
+ // 注意 GitHub API 对没有 User-Agent 的请求会返回 403，必须带上。
+ constexpr const char* kLatestReleaseApi =
+-    "https://api.github.com/repos/RiverFlowsInUUU/AirPlay-Bridge/releases/latest";
++    "https://api.github.com/repos/latuyenliet/AirPlay-Bridge/releases/latest";
+ 
+ // 版本比较已抽到 version.h（纯函数，抽出去才能单测）。
+ // 这里用 using namespace fxchain，所以调用点不用改。
+@@ -356,7 +356,7 @@ std::string fetchLatestTagViaRedirect() {
+     HINTERNET hC = WinHttpConnect(hS, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+     if (hC) {
+         HINTERNET hR = WinHttpOpenRequest(
+-            hC, L"GET", L"/RiverFlowsInUUU/AirPlay-Bridge/releases/latest",
++            hC, L"GET", L"/latuyenliet/AirPlay-Bridge/releases/latest",
+             nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+             WINHTTP_FLAG_SECURE);
+         if (hR) {
+@@ -406,7 +406,7 @@ bool fetchLatestRelease(std::string& tag, std::string& url,
+                                   INTERNET_DEFAULT_HTTPS_PORT, 0);
+     if (hC) {
+         HINTERNET hR = WinHttpOpenRequest(hC, L"GET",
+-                                          L"/repos/RiverFlowsInUUU/AirPlay-Bridge/releases/latest",
++                                          L"/repos/latuyenliet/AirPlay-Bridge/releases/latest",
+                                           nullptr, WINHTTP_NO_REFERER,
+                                           WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                           WINHTTP_FLAG_SECURE);
+diff --git a/src/app/update_url.h b/src/app/update_url.h
+index a7b466b..7b0670a 100644
+--- a/src/app/update_url.h
++++ b/src/app/update_url.h
+@@ -14,11 +14,11 @@
+ namespace fxchain {
+ 
+ // 从 releases/latest 的 Location 里解析版本 tag。
+-// 形如 https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78
++// 形如 https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78
+ // 不匹配（别的域名/路径、空串）返回空。
+ inline std::string parseLatestTagFromLocation(const std::string& location) {
+     const std::string prefix =
+-        "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/";
++        "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/";
+     if (location.rfind(prefix, 0) != 0) return {};
+     std::string tag = location.substr(prefix.size());
+     const size_t cut = tag.find_first_of("?#");
+@@ -30,7 +30,7 @@ inline std::string parseLatestTagFromLocation(const std::string& location) {
+ // 由 tag 拼出用户可以打开的发布页。
+ inline std::string releasePageUrl(const std::string& tag) {
+     if (tag.empty()) return {};
+-    return "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/" + tag;
++    return "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/" + tag;
+ }
+ 
+ } // namespace fxchain
+diff --git a/src/app/update_url_test.cpp b/src/app/update_url_test.cpp
+index 837500b..e84bba8 100644
+--- a/src/app/update_url_test.cpp
++++ b/src/app/update_url_test.cpp
+@@ -28,13 +28,13 @@ int main() {
+     };
+ 
+     checkStr(parseLatestTagFromLocation(
+-                 "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78"),
++                 "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78"),
+              "v1.5.78", "标准 Location 解析");
+     checkStr(parseLatestTagFromLocation(
+-                 "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78/"),
++                 "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78/"),
+              "v1.5.78", "尾部斜杠去掉");
+     checkStr(parseLatestTagFromLocation(
+-                 "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78?x=1"),
++                 "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78?x=1"),
+              "v1.5.78", "查询串截掉");
+     checkStr(parseLatestTagFromLocation(
+                  "https://github.com/other/repo/releases/tag/v9"),
+@@ -43,7 +43,7 @@ int main() {
+     checkStr(parseLatestTagFromLocation("/relative/path"), "", "相对路径不认");
+ 
+     checkStr(releasePageUrl("v1.5.78"),
+-             "https://github.com/RiverFlowsInUUU/AirPlay-Bridge/releases/tag/v1.5.78",
++             "https://github.com/latuyenliet/AirPlay-Bridge/releases/tag/v1.5.78",
+              "由 tag 拼发布页");
+     checkStr(releasePageUrl(""), "", "空 tag 不拼 URL");
+ 

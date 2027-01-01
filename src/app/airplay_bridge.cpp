@@ -289,7 +289,7 @@ constexpr const char* kAppDisplayName  = "AirPlay Bridge";
 constexpr const wchar_t* kAppDisplayNameW = L"AirPlay Bridge";
 
 // 项目主页。「关于」里点一下跳这里。
-constexpr const char* kProjectUrl = "https://github.com/RiverFlowsInUUU/AirPlay-Bridge";
+constexpr const char* kProjectUrl = "https://github.com/latuyenliet/AirPlay-Bridge";
 
 // ============================================================
 // 检查更新（托盘菜单）
@@ -301,7 +301,7 @@ constexpr const char* kProjectUrl = "https://github.com/RiverFlowsInUUU/AirPlay-
 //
 // 注意 GitHub API 对没有 User-Agent 的请求会返回 403，必须带上。
 constexpr const char* kLatestReleaseApi =
-    "https://api.github.com/repos/RiverFlowsInUUU/AirPlay-Bridge/releases/latest";
+    "https://api.github.com/repos/latuyenliet/AirPlay-Bridge/releases/latest";
 
 // 版本比较已抽到 version.h（纯函数，抽出去才能单测）。
 // 这里用 using namespace fxchain，所以调用点不用改。
@@ -356,7 +356,7 @@ std::string fetchLatestTagViaRedirect() {
     HINTERNET hC = WinHttpConnect(hS, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (hC) {
         HINTERNET hR = WinHttpOpenRequest(
-            hC, L"GET", L"/RiverFlowsInUUU/AirPlay-Bridge/releases/latest",
+            hC, L"GET", L"/latuyenliet/AirPlay-Bridge/releases/latest",
             nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
             WINHTTP_FLAG_SECURE);
         if (hR) {
@@ -406,7 +406,7 @@ bool fetchLatestRelease(std::string& tag, std::string& url,
                                   INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (hC) {
         HINTERNET hR = WinHttpOpenRequest(hC, L"GET",
-                                          L"/repos/RiverFlowsInUUU/AirPlay-Bridge/releases/latest",
+                                          L"/repos/latuyenliet/AirPlay-Bridge/releases/latest",
                                           nullptr, WINHTTP_NO_REFERER,
                                           WINHTTP_DEFAULT_ACCEPT_TYPES,
                                           WINHTTP_FLAG_SECURE);

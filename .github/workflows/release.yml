@@ -1,4 +1,4 @@
-name: 发布
+name: Release
 
 # 只在**打 tag 发版**时跑完整构建。
 #
@@ -258,7 +258,7 @@ jobs:
             echo ""
             echo "---"
             echo ""
-            echo "**SHA-256**（下载后请核对）:"
+            echo "**SHA-256** (verify after download):"
             echo ""
             echo '```'
             cat sha256.txt
